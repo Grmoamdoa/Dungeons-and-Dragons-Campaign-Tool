@@ -1,0 +1,12 @@
+[
+  {
+    "id": "02-encounter-atelier-v2",
+    "path": "02-encounter-atelier.png",
+    "text": "Edit this existing UI mockup precisely. Preserve the overall artwork, framing, text, layout, map, tokens and sizes. Correct only two functional details to match the actual program: (1) Replace the bottom MAP ASSETS tray's individual crates/barrels/rubble objects with exactly three rectangular thumbnails of complete top-down battle maps labeled Approach, Bridge, Crypt. This application selects whole maps, it is not a prop/map-building editor. (2) In PAINT TOOLS relabel 'Fog / Terrain Color' simply 'Fog Color'. Preserve the existing fog and terrain tool controls. Do not add any other features, decorative slogans, controls or text. Keep every other pixel as close as possible to the input."
+  },
+  {
+    "id": "03-live-dm-command-v2",
+    "path": "03-live-dm-command.png",
+    "text": "Edit this existing UI mockup precisely. Keep the overall scene, material style, frame, map, token list, player preview, timeline, and layout. Change only the MANUAL CONTROLS parchment panel and two checked states in the top map toolbar. Replace its current movement/range/action dropdown rows entirely with five simple clearly readable checkboxes labeled exactly 'Initiative Requirements', 'Turn Enforcement', 'Movement Rules', 'Action Restrictions', 'Combat Automations'. Use two columns if required to fit. Only Movement Rules checked. Full Manual toggle in panel header OFF. No speed, range, measure or mark-used fields. Tiny footer 'Changes apply immediately' only if room. In the map toolbar change Fog to UNCHECKED and keep Difficult Terrain CHECKED, since painting modes are exclusive. Everything else unchanged. No additional words or decorative slogans."
+  }
+]

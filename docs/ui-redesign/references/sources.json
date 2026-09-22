@@ -1,0 +1,42 @@
+[
+  {
+    "id": "inventory",
+    "file": "bg2-inventory.jpg",
+    "title": "Inventory · original BGII",
+    "source": "https://www.wsgf.org/dr/baldurs-gate-ii-shadows-amn",
+    "image": "https://www.wsgf.org/f/u/styles/node_gallery_display/public/contrib/dr/215/extras/bg22d43s.jpg?itok=V-Tqg-hI",
+    "note": "Carved structural frame, inset icon wells, grouped equipment areas, persistent side rails and portrait selection. The brown sculptural treatment is the main material reference."
+  },
+  {
+    "id": "spellbook",
+    "file": "bg2-spellbook.jpg",
+    "title": "Mage book · original BGII",
+    "source": "https://caltrops.com/review0009p2.php",
+    "image": "https://caltrops.com/images/BG2-FindFamiliar-big.jpg",
+    "note": "An open parchment book gives the central content its own physical identity. Paired pages separate two related sets while the surrounding navigation remains stable."
+  },
+  {
+    "id": "journal",
+    "file": "bg2-journal-full.jpg",
+    "title": "Journal · original BGII, cropped",
+    "source": "https://caltrops.com/review0009.php",
+    "image": "https://caltrops.com/images/BG2-Journal-big.jpg",
+    "note": "Large shaped tabs, quiet parchment, dark readable text and a narrow jewel-handled scrollbar. Useful inspiration for notes and the manual."
+  },
+  {
+    "id": "gameplay",
+    "file": "bg2-gameplay.jpg",
+    "title": "Gameplay · original BGII, cropped",
+    "source": "https://caltrops.com/review0009.php",
+    "image": "https://caltrops.com/images/BG2-Gang-big.jpg",
+    "note": "The scene dominates. Portraits stay at the edge, with a compact log and contextual action strip below. Useful composition for the live DM view."
+  },
+  {
+    "id": "settings",
+    "file": "bg2-settings.jpg",
+    "title": "Gameplay settings · BGII-style reference",
+    "source": "https://www.saber-scorpion.com/gaming/rpg_bg_beginners.php",
+    "image": "https://www.saber-scorpion.com/gaming/images/bgbg_20.jpg",
+    "note": "Inset control panel, jewel slider handles, circular toggles and a separate explanation well. The source is a series-wide guide; exact edition is not independently verified."
+  }
+]
