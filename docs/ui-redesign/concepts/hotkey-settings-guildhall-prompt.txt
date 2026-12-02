@@ -1,0 +1,23 @@
+Use case: ui-mockup.
+Asset type: one high fidelity original desktop UI concept screenshot for the Hotkey Settings dialog of D&D Campaign Presenter.
+Primary request: Design only this one dialog in the established Guildhall Folio visual language. Image 1 is the CURRENT FUNCTIONAL DIALOG reference; preserve its real hierarchy and controls. Image 2 is the user-selected physical MATERIAL reference: walnut grain/rails, deep forest-green woven cloth, ivory paper, black iron corner fittings, raised/inset controls. Image 3 is the illustrated FOLIO STYLE reference: restrained inked botanical margins, crafted parchment, readable serif headings. Synthesize the aesthetic without copying layouts from Images 2 or 3.
+Composition: front-on, flat, landscape desktop application screenshot, entire hotkey dialog visible edge to edge, no perspective, no monitor/desk/moodboard, no other screens or multi-panel toolkit. Approximately 4:3 dialog proportions, generous but efficient layout. Slim walnut/iron outer frame and dark green header, carved small plaque reading “Hotkey Settings”. Within, a broad clean parchment table panel taking most space. Small restrained leaf ink marks only at margins, no ornament behind text.
+Exact introduction: “Set optional hotkeys for menu commands. Standard shortcuts remain available.”
+Table: one scrollable single-select table with EXACT four column headers “Menu”, “Command”, “Built-in”, “Hotkey”; crisp horizontal rows and visible scrollbar. Show eight plausible rows in this order with consistent values:
+File | New Project | ⌘N | —
+File | Load Project... | ⌘O | —
+File | Save Project | ⌘S | —
+File | Save Project As... | ⌘⇧S | —
+File | Import Assets... | — | —
+Edit | Manage Token Profiles... | — | ⇧I
+Edit | Insert Encounter... | — | —
+Edit | Delete Selected Clip | Backspace | K
+Select ONLY the Manage Token Profiles row with subdued sage background, a dark clear outline, and legible text. Make the selected row and editor agree. Space columns enough to read full command names. No editable cells in the table; shortcuts are edited via the recorder below.
+Under the table: label “Selected hotkey:” and one prominent inset ivory shortcut recorder showing “⇧I” (a restrained keyboard icon/pressed-key visual is acceptable), beside raised walnut button “Clear Selected”. Below this, subtle guidance “Press a shortcut to assign it to the selected command.” Fixed lower-right action pair: neutral “Cancel” and forest-green raised primary “Save Hotkeys”. Preserve the dialog’s transactional meaning; no Apply, Reset All, search, categories sidebar, extra settings, or added gameplay controls. Do not show an active conflict warning; conflict handling is a future state.
+Style: unusually artistic original D&D tabletop craftsmanship but a credible usable software settings dialog. Walnut grain, green woven cloth, warm ivory paper, compact black iron fasteners, restrained aged brass linework, subtle botanical corner ink. Tactile raised buttons and inset shortcut field. Text is dark ink on smooth paper; serif only for large title; all table text clear modern font. Strong spacing, visible focus state on shortcut recorder, no tiny flourishes or low-contrast text. User's Baldur's Gate II inspiration concerns artistic craftsmanship only; no copied assets or direct clone.
+Constraints: crisp readable horizontal text, correct labels and rows, coherent table grid, generous hit areas. Make this a single design concept, not a collage or a file menu screenshot.
+
+Reference images, in order:
+1. docs/ui-redesign/current-ui/09-hotkey-settings.png — current functional layout.
+2. docs/ui-redesign/concepts/10-timeline-editor-guildhall-board.png — chosen material treatment.
+3. docs/ui-redesign/concepts/12-token-dossier-guildhall-folio.png — folio illustration language.

@@ -1,0 +1,6 @@
+Use case: precise-object-edit.
+Asset type: v4 Guildhall Encounter Setup UI concept screenshot.
+Edit ONLY the first stage tab at the upper-left, labeled “Stage 1 · Courtyard”. In the supplied v3 image this tab lost its miniature map preview while the other two stage tabs still have one. Restore a small muted complete top-down courtyard/map thumbnail in the LEFT end of this first tab, matching the size, alignment, dark treatment, and visual language of the thumbnail in the “Stage 2 · Bridge” and “Stage 3 · Crypt” tabs. Keep the label “Stage 1 · Courtyard” legible and centered in its tab, and preserve its unselected appearance. Do not add a fourth tab.
+STRICT INVARIANTS: retain the newly reclaimed map width with NO compass and NO left ornament gutter, and retain the “Browse Token...” button in the AVAILABLE TOKENS header with four evenly spaced token cards below it. Preserve every other text, button, map pixel, map grid and goblin marker, entire right inspector, bottom trays, framing, materials, colors, layout, selection state and screenshot dimensions as closely as possible. No leaves, new ornaments, features or controls. Return the whole front-on image at the same aspect ratio.
+
+Edit target: 15-encounter-setup-guildhall-v3.png.

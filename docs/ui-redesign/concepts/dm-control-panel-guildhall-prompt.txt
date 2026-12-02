@@ -1,0 +1,64 @@
+Use case: ui-mockup.
+INPUT IMAGE ROLE: the supplied Guildhall Campaign Board timeline editor is a MATERIAL, ART-DIRECTION, AND COMPONENT STYLE REFERENCE. Transform it into a DIFFERENT screen of the same application: the standalone "DM Live Control Panel". Keep the same family of physical materials and illustrated craftsmanship, but REPLACE its layout and content completely. Do not retain the large bridge preview, asset library, File/Edit menu, or clip inspector from the reference. This is a control panel, not a map or editor.
+
+PRIMARY REQUEST: a highly artistic, tactile D&D tabletop-fantasy control-panel UI concept. Match the user's preferred walnut framing, dark forest-green woven cloth, warm ivory paper, blackened iron fittings, hand-painted ochre wooden title plaques, tasteful embossed leather edges and red-wax accents. More craft and material character than flat software boxes. Hand-carved fox-and-compass crest on the header, restrained engraved leaf/rope details, subtly worn wood grain and deckled paper card edges, raised/inset controls with believable shallow depth. Original handmade fantasy identity, NOT a Baldur's Gate copy. No massive gold filigree, no ornamental stone frame. Materials serve UI grouping: wood = structure, cloth = working surfaces, paper = readable forms and roster cards, iron = joins. Do not decorate behind body text.
+
+Format: flat front-on high resolution desktop tool window, landscape 16:10, readable at full size. Three organized vertical columns beneath a compact horizontal timeline. No physical tabletop, monitor, perspective, external props, overlapping loose papers, dramatic lighting, gigantic scene painting, battle map or player-output viewport. This panel belongs beside a separate battle map. Beautiful and usable, carefully typeset. Readable humanist sans-serif body/control text, modest literary serif section headings, tabular time values. Forest green / walnut / ivory / iron palette. No slogans, quotes, invented marketing text or extra functions.
+
+SCREEN CONTENT (exact labels, functionally faithful):
+TOP compact wooden masthead: small fox/compass guild insignia, title "DM Live Control Panel", secondary project "The Ashen Crossing", little ivory-text-on-dark badge "DM ONLY". Right side a dimmed disabled "Play" button and active restrained brick-red "End Encounter". This depicts a paused timeline during an encounter.
+
+Below header, full width MINI TIMELINE, about 18% screen height, backed by dark green woven cloth:
+- Three thin rows "Image", "Audio", "Battle".
+- Time ruler 00:00, 01:00, 02:00, 03:00, 04:00.
+- Simple image-thumbnail blocks, green audio blocks, narrow red-wax diamond battle marker. No battle-duration block.
+- Thin red playhead at 02:10. Amber translucent skip interval at 03:20–03:35.
+- Small time label "02:10.00". A compact mode switch "Move Clips" selected, "Draw Skip Range" unselected.
+Timeline and content must not fight for vertical space.
+
+BODY: three columns with slim wood rails, ivory paper forms and useful grouping, about 65% height:
+LEFT column ~25%: carved heading "SESSION CLIPS". Vertical list of five compact clip cards, each with tiny image or sound/battle icon, name, time and type:
+"Opening vista · 00:00 · Image"
+"Forest ambience · 00:00 · Audio"
+"Ruined bridge · 02:00 · Image"
+"Bridge encounter · 02:10 · Battle" SELECTED sage fill + outline
+"Aftermath · 03:00 · Image"
+Below this list, a separate warm parchment inset heading "SKIP RANGES", tiny badge "SESSION ONLY".
+Inputs "Start 03:20.00", "End 03:35.00". Buttons "Add Range", "+5s from Playhead". One visible list row "03:20.00 – 03:35.00", button "Remove Selected Range". Add a narrow scrollbar to the clip list if necessary.
+
+MIDDLE column ~33%:
+Upper paper card heading "CLIP CONTROLS", selected clip name "Bridge encounter", small badge "SESSION OVERRIDE".
+Compact buttons "Hide Clip", "Move −1s", "Move +1s", then "Before Previous", "After Next".
+Two text inputs "Start 02:10.00" and visibly disabled "Duration N/A".
+Horizontal volume slider with a small tactile brass knob, label "Volume 65%".
+Checked checkbox "Replay battle music".
+Below a separated card heading "MANUAL CONTROLS", tiny scope label "ENCOUNTER".
+Master checkbox "Full Manual" UNCHECKED.
+Exactly five individual checkbox rows:
+"Initiative Requirements" unchecked
+"Turn Enforcement" unchecked
+"Movement Rules" CHECKED
+"Action Restrictions" unchecked
+"Combat Automations" unchecked
+Small helper "Changes apply immediately".
+These are rule overrides, not ability stats; no speed/range/action dropdowns in this section.
+
+RIGHT column ~42%:
+Heading "ENCOUNTER TOKENS". A roster of three horizontal ivory cards with small original painted portrait coin, a selection checkbox and clearly separated labels:
+Checked "Mara" with "Active · Visible"
+Unchecked "Sentinel" with "Active · Hidden"
+Unchecked "Bandit" with "Reserve · Visible".
+No ambiguous colors alone: statuses must be written. Small location line "Mara · Stage 2 · D4".
+Compact two-column button grid "Set Hidden", "Set Reserve", "Move to Stage…", "Edit Profile…".
+Wide "Manage Initiative…" button.
+Label "Movement Count Rule", dropdown "5e simple diagonals".
+Below a separated small paper card heading "GRID TOOLS".
+"Add Fog" CHECKED. "Fog Type" dropdown "Hide Token". "Fog Color" with gray swatch and "Choose Color".
+"Add Difficult Terrain" UNCHECKED. Paint modes are exclusive; don't show both checked.
+
+BOTTOM FIXED FOOTER wooden rail:
+Left small scope note "Clip changes remain session-only until applied."
+Right two separate buttons "Reset Session Overrides" and "Apply Clip Changes to Campaign". The latter is the deliberate primary commit action, muted green with an ivory check icon. This button only applies CLIP changes, not all token/combat state.
+Buttons fully visible, not clipped.
+
+Prioritize hierarchy, exact readable labels and useful space over decoration. One large cohesive crafted tool window, not a design board of independent floating dialogs. The art lives in the materials, hand-carved plaques, fine original border illustration and painted token medallions. Retain enough depth and texture to feel physical; avoid uniform flat rectangles or a generic dashboard. All artwork original.

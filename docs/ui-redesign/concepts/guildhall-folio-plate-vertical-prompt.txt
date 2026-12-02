@@ -1,0 +1,8 @@
+Use case: precise-object-edit.
+Make ONE tiny local positioning correction to the supplied UI screenshot.
+
+The gold "TOKEN PROFILES" plaque in the top of the LEFT sidebar is already centered horizontally. Keep its horizontal position, size, lettering, shape, bevel, and gold appearance exactly unchanged. Move the entire plaque DOWN by about 12 pixels at the reference's approximately 990-pixel image height (about 1.2% of the canvas height).
+
+Goal: equal visible green-cloth space ABOVE and BELOW the plaque, within the vertical space between the underside of the top wooden rail and the top edge of the first Goblin roster card. The plaque currently almost touches the top rail and has too much gap underneath. After correction there should be an obvious, approximately equal 12-pixel green-cloth gap on both sides vertically. The plaque must not touch the top rail. Its outer edges should be approximately y=89 to y=135 if the canvas height is 990; the top rail ends near y=77 and the first card begins near y=147. Repair the vacated strip with matching green cloth. Keep the first card and wooden rail fixed.
+
+Preserve EVERYTHING else in the screenshot exactly: all four cards, button positions, leaf flourish under buttons, titlebar, book pages, goblin, stats, labels, numbers, textures, outer frame and dimensions. No layout redesign, no resizing the plaque or cards, no new ornament. Do not move the plaque sideways. Return the full revised screenshot.

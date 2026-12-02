@@ -1,0 +1,13 @@
+Use case: precise-object-edit.
+Asset: a refined Guildhall Folio desktop UI concept.
+Edit ONLY the six numeric entry fields in the "Ability Modifiers" section on the right-hand page of the supplied screenshot. Turn those six rectangular modifier fields into beautiful small D20-shaped numeric controls while preserving the entire rest of the UI.
+
+Replace each rectangular field with an ivory/bone twenty-sided tabletop die form seen almost straight-on, a familiar faceted icosahedral silhouette with thin aged-brass/dark-ochre triangular facet lines and a shallow tactile bevel. This must clearly read as a D20, not a cube, simple diamond, or flat shield. Match the warm parchment, walnut and restrained brass materials of the existing UI. Keep the dice light ivory with very dark readable numbers. No glow or bright candy colors. Facet lines stay outside the number's legibility area; numbers should look like editable dark ink on a pale central face, not angled or distorted engraving.
+
+Keep exactly SIX controls in the existing three-column by two-row arrangement, inside the same Ability Modifiers area. Preserve the existing divider lines and the "Token Appearance" section below; do not push other sections down. Each die is roughly 55–60 pixels tall relative to this ~1586×990 screenshot, with comfortable separation.
+Top row labels and exact central values: STR "-1", DEX "+2", CON "+0".
+Bottom row labels and exact central values: INT "+0", WIS "-1", CHA "-1".
+Put each ability abbreviation directly ABOVE and horizontally centered on its die. Keep the sign and modifier value large, upright, unambiguous, and centered on the die's broad front face. Show only ONE number per die; leave the surrounding facets unnumbered.
+Retain numeric editing affordance as a tiny paired up/down stepper just outside the RIGHT edge of each die, integrated into a narrow ivory/bronze fitting. Do not surround the die with the old rectangular input frame. The die itself is the number field. This is a styling of editable ability modifiers, not random roll buttons: no roll animation, dice-roll labels or new actions.
+
+Strict invariants: keep all other artwork, text, values, spacing, portraits, goblin and base, page composition, book borders and materials, full-body figure and mixed roster exactly as the supplied reference. Preserve the already-corrected Token Profiles plate's horizontal AND vertical centering, the Edit/Delete placement, and the horizontal leaf flourish below them. Keep the other Combat Stats, Width/Height and Visual Fit fields rectangular as they are. Do not add dice anywhere outside Ability Modifiers. Return the full revised application screenshot at the same aspect ratio and framing.
