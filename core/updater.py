@@ -713,8 +713,10 @@ def detect_install_context(
                 reason="Could not locate the enclosing macOS .app bundle.",
             )
 
-        app_str = str(app_bundle)
-        if "/AppTranslocation/" in app_str or app_str.startswith("/Volumes/"):
+        app_parts = app_bundle.parts
+        is_translocated = "AppTranslocation" in app_parts
+        is_volume_mount = len(app_parts) >= 2 and app_parts[1] == "Volumes"
+        if is_translocated or is_volume_mount:
             return InstallContext(
                 is_frozen=True,
                 platform_target=target,
