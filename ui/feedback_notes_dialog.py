@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from core.version import APP_VERSION
 from .window_geometry import install_dialog_geometry_persistence
 
 
@@ -152,7 +153,7 @@ class FeedbackNotesDialog(QDialog):
             f"Feedback Report\n"
             f"================\n"
             f"Created: {timestamp}\n"
-            f"Application: {app_name}\n"
+            f"Application: {app_name} v{APP_VERSION}\n"
             f"Type: {self.issue_type_combo.currentText()}\n"
             f"Severity: {self.severity_combo.currentText()}\n"
             f"Reported By: {reported_by}\n"

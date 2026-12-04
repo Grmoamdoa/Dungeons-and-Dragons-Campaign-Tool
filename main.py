@@ -2,6 +2,7 @@
 import sys
 import pygame # Import Pygame (still needed for pygame.mixer)
 from PyQt6.QtWidgets import QApplication
+from core.version import APP_NAME, APP_VERSION
 from ui.dialog_theme import install_readable_popup_theme
 from ui.main_window import MainWindow
 
@@ -25,8 +26,8 @@ if __name__ == "__main__":
     install_readable_popup_theme(app)
     
     # It's good practice to set application name and version if not done elsewhere
-    app.setApplicationName("D&D Campaign Presenter")
-    app.setApplicationVersion("1.2.4")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
 
     main_window = MainWindow(audio_startup_error=mixer_init_error)
     main_window.show()

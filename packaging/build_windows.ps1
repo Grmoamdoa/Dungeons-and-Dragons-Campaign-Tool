@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.2.4"
+    [string]$Version = ""
 )
 
 Set-StrictMode -Version Latest
@@ -7,6 +7,14 @@ $ErrorActionPreference = "Stop"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectRoot = Split-Path -Parent $scriptDir
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $versionFile = Join-Path $projectRoot "VERSION"
+    if (Test-Path $versionFile) {
+        $Version = (Get-Content -Path $versionFile -TotalCount 1).Trim()
+    } else {
+        $Version = "1.2.5"
+    }
+}
 $venvDir = Join-Path $projectRoot ".venv-packaging"
 $outputRoot = Join-Path $projectRoot "packaging\output"
 $specPath = Join-Path $projectRoot "packaging\pyinstaller\dnd_campaign_presenter.spec"
@@ -108,5 +116,8 @@ Invoke-CommandArray @(
     $issPath
 )
 
+$installerPath = Join-Path $outputRoot "$outputBaseFilename.exe"
 Write-Host "Windows package created:"
-Write-Host "  $(Join-Path $outputRoot "$outputBaseFilename.exe")"
+Write-Host "  $installerPath"
+$hash = Get-FileHash -Path $installerPath -Algorithm SHA256
+Write-Host "  SHA256: $($hash.Hash.ToLowerInvariant())"

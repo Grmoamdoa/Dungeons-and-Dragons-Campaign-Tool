@@ -18,8 +18,8 @@ Current MVP status:
 Packaged installers are the recommended way to use the 1.2 release.
 
 Download the latest installer from GitHub Releases in the intended project repository:
-- macOS Apple Silicon: `DND-Campaign-Presenter-1.2.4-macOS.dmg`
-- Windows x64: `DND-Campaign-Presenter-1.2.4-Windows-x64-Setup.exe`
+- macOS Apple Silicon: `DND-Campaign-Presenter-1.2.5-macOS.dmg`
+- Windows x64: `DND-Campaign-Presenter-1.2.5-Windows-x64-Setup.exe`
 
 Unsigned release note:
 - macOS may warn that the app is from an unidentified developer.
@@ -35,10 +35,18 @@ Unsigned release note:
 
 ### Windows
 
-1. Run `DND-Campaign-Presenter-1.2.4-Windows-x64-Setup.exe`.
+1. Run `DND-Campaign-Presenter-1.2.5-Windows-x64-Setup.exe`.
 2. Complete the installer steps.
 3. Launch the app from the Start Menu or desktop shortcut.
 4. If SmartScreen warns on first launch, choose the option to continue if you trust the download source.
+
+### In-App Updates
+
+Packaged builds automatically check GitHub Releases for newer versions on startup (at most once per day) and can also be checked anytime from **Help → Check for Updates...**.
+
+- Clicking **Download & Install** downloads the new release package, verifies its SHA-256 checksum, replaces the installed app, and restarts automatically.
+- User `.dcp` campaign files and saved preferences are stored outside the app installation and are preserved across updates.
+- Because builds are currently unsigned, macOS or Windows (SmartScreen / UAC) may still prompt you to confirm the update.
 
 ## Run From Source
 

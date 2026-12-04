@@ -1,0 +1,253 @@
+name: Build and Publish Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (leave blank to read VERSION file)"
+        required: false
+        default: ""
+      publish_release:
+        description: "Create a GitHub Release with the built artifacts"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          FILE_VERSION="$(tr -d '\r\n' < VERSION)"
+          if [[ "${EVENT_NAME}" == "push" && "${REF_TYPE}" == "tag" ]]; then
+            VERSION="${REF_NAME#v}"
+            SHOULD_PUBLISH="true"
+            if [[ "${VERSION}" != "${FILE_VERSION}" ]]; then
+              echo "::warning::Tag version (${VERSION}) differs from VERSION file (${FILE_VERSION}); packaging with ${VERSION}."
+            fi
+          else
+            VERSION="${INPUT_VERSION:-${FILE_VERSION}}"
+            VERSION="${VERSION#v}"
+            if [[ "${INPUT_PUBLISH}" == "true" ]]; then
+              SHOULD_PUBLISH="true"
+            else
+              SHOULD_PUBLISH="false"
+            fi
+          fi
+
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid semantic version: '${VERSION}'" >&2
+            exit 1
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+
+  test-updater:
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Qt offscreen system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libxkbcommon0 libgl1 libdbus-1-3
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Run updater test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m unittest discover -s tests -v
+
+  build-macos:
+    needs: resolve-version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Verify Apple Silicon runner
+        run: |
+          uname -m
+          if [[ "$(uname -m)" != "arm64" ]]; then
+            echo "Expected Apple Silicon (arm64) runner for darwin-arm64 release." >&2
+            exit 1
+          fi
+      - name: Build macOS DMG and self-update ZIP
+        env:
+          APP_RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          chmod +x packaging/build_macos.sh
+          ./packaging/build_macos.sh "${APP_RELEASE_VERSION}"
+      - name: Run macOS updater tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          .venv-packaging/bin/python -m unittest discover -s tests -v
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-artifacts
+          path: |
+            packaging/output/DND-Campaign-Presenter-${{ needs.resolve-version.outputs.version }}-macOS.dmg
+            packaging/output/DND-Campaign-Presenter-${{ needs.resolve-version.outputs.version }}-macOS.zip
+          if-no-files-found: error
+
+  build-windows:
+    needs: resolve-version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Build Windows Inno Setup installer
+        shell: pwsh
+        env:
+          APP_RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          .\packaging\build_windows.ps1 -Version $env:APP_RELEASE_VERSION
+      - name: Run Windows updater tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          .\.venv-packaging\Scripts\python.exe -m unittest discover -s tests -v
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-artifacts
+          path: packaging/output/DND-Campaign-Presenter-${{ needs.resolve-version.outputs.version }}-Windows-x64-Setup.exe
+          if-no-files-found: error
+
+  publish-release:
+    needs: [resolve-version, test-updater, build-macos, build-windows]
+    if: needs.resolve-version.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Verify tag and commit integrity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          BUILD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists. Refusing to overwrite published assets." >&2
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            TAG_COMMIT="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+            if [[ "${TAG_COMMIT}" != "${BUILD_SHA}" ]]; then
+              echo "Tag ${TAG} points to ${TAG_COMMIT}, which does not match build commit ${BUILD_SHA}." >&2
+              exit 1
+            fi
+          fi
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Generate release notes
+        env:
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          PREV_TAG="$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)"
+          {
+            echo "D&D Campaign Presenter v${VERSION}"
+            echo ""
+            if [[ -n "${PREV_TAG}" ]]; then
+              echo "Changes since ${PREV_TAG}:"
+              git log --pretty=format:"- %s" "${PREV_TAG}..HEAD"
+            else
+              git log -n 20 --pretty=format:"- %s"
+            fi
+            echo ""
+            echo ""
+            echo "Supported targets: macOS Apple Silicon (arm64) and Windows x64 (also compatible with Windows Arm64)."
+            echo "Note: Builds are currently unsigned; macOS Gatekeeper and Windows SmartScreen may show a warning on first launch."
+          } > release-notes.md
+          cat release-notes.md
+      - name: Generate latest.json and SHA256SUMS.txt
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 packaging/generate_update_manifest.py \
+            --version "${VERSION}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --notes-file release-notes.md \
+            --macos-dmg "release-artifacts/DND-Campaign-Presenter-${VERSION}-macOS.dmg" \
+            --macos-zip "release-artifacts/DND-Campaign-Presenter-${VERSION}-macOS.zip" \
+            --windows-exe "release-artifacts/DND-Campaign-Presenter-${VERSION}-Windows-x64-Setup.exe" \
+            --output release-artifacts/latest.json \
+            --checksums-output release-artifacts/SHA256SUMS.txt
+          cat release-artifacts/latest.json
+          cat release-artifacts/SHA256SUMS.txt
+      - name: Create draft release and publish atomically
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+          BUILD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" \
+            "release-artifacts/DND-Campaign-Presenter-${VERSION}-macOS.dmg" \
+            "release-artifacts/DND-Campaign-Presenter-${VERSION}-macOS.zip" \
+            "release-artifacts/DND-Campaign-Presenter-${VERSION}-Windows-x64-Setup.exe" \
+            "release-artifacts/latest.json" \
+            "release-artifacts/SHA256SUMS.txt" \
+            --target "${BUILD_SHA}" \
+            --draft \
+            --title "v${VERSION}" \
+            --notes-file release-notes.md
+          gh release edit "${TAG}" --draft=false

@@ -42,6 +42,18 @@ from .dm_control_panel import DMControlPanelDialog
 from .hotkey_settings_dialog import HotkeySettingsDialog
 from .user_manual_dialog import UserManualDialog
 from .feedback_notes_dialog import FeedbackNotesDialog
+from .update_dialog import (
+    AUTO_UPDATE_CHECK_INTERVAL_SECONDS,
+    AUTO_UPDATE_CHECK_SETTINGS_KEY,
+    LAST_UPDATE_CHECK_SETTINGS_KEY,
+    SKIPPED_VERSION_SETTINGS_KEY,
+    UpdateCheckThread,
+    UpdateDialog,
+    detach_running_thread,
+    start_managed_thread,
+)
+from core.updater import UpdateInfo, cleanup_stale_update_dirs
+from core.version import APP_VERSION
 from .initiative_manager_dialog import InitiativeManagerDialog
 from .generated_token_stats_dialog import GeneratedTokenStatsDialog
 from .window_geometry import restore_window_geometry, save_window_geometry
@@ -87,6 +99,7 @@ class MainWindow(QMainWindow):
         self.player_battle_preserve_aspect_action: Union[QAction, None] = None
         self.user_manual_action: Union[QAction, None] = None
         self.feedback_notes_action: Union[QAction, None] = None
+        self.check_updates_action: Union[QAction, None] = None
         self.hover_time_label: Union[QLabel, None] = None
         self._status_bar: Union[QStatusBar, None] = None
         
@@ -114,6 +127,9 @@ class MainWindow(QMainWindow):
         self.dm_control_panel: Union[DMControlPanelDialog, None] = None
         self.user_manual_dialog: Union[UserManualDialog, None] = None
         self.feedback_notes_dialog: Union[FeedbackNotesDialog, None] = None
+        self.update_dialog: Union[UpdateDialog, None] = None
+        self._startup_update_check_thread: Union[UpdateCheckThread, None] = None
+        self._closing_for_update = False
         self.initiative_manager_dialog: Union[InitiativeManagerDialog, None] = None
         self._generated_token_batch_state: Union[dict[str, Any], None] = None
 
@@ -174,6 +190,8 @@ class MainWindow(QMainWindow):
         self._update_presentation_button_states()
         if self._audio_startup_error or not self._is_mixer_ready():
             QTimer.singleShot(0, lambda: self._show_audio_unavailable_warning_once("startup"))
+        QTimer.singleShot(2500, self._maybe_start_background_update_check)
+        QTimer.singleShot(5000, cleanup_stale_update_dirs)
 
 
     def _set_initial_window_title(self):
@@ -581,6 +599,15 @@ class MainWindow(QMainWindow):
         )
         help_menu.addAction(self.feedback_notes_action)
         self._register_hotkey_action("help.feedback_notes", "Help", self.feedback_notes_action)
+        help_menu.addSeparator()
+        self.check_updates_action = QAction("Check for &Updates...", self)
+        self._connect_safe(
+            self.check_updates_action.triggered,
+            self._show_update_dialog,
+            "_show_update_dialog",
+        )
+        help_menu.addAction(self.check_updates_action)
+        self._register_hotkey_action("help.check_updates", "Help", self.check_updates_action)
         self._load_custom_hotkeys()
 
 
@@ -2237,6 +2264,124 @@ class MainWindow(QMainWindow):
             traceback.print_exc()
             QMessageBox.critical(self, "Error", error_msg)
 
+    def _maybe_start_background_update_check(self) -> None:
+        if os.environ.get("DND_DISABLE_AUTO_UPDATE", "").strip().lower() in ("1", "true", "yes"):
+            return
+        auto_enabled = self._hotkey_settings.value(AUTO_UPDATE_CHECK_SETTINGS_KEY, True, type=bool)
+        if not auto_enabled:
+            return
+
+        last_checked = int(self._hotkey_settings.value(LAST_UPDATE_CHECK_SETTINGS_KEY, 0, type=int) or 0)
+        if last_checked > 0 and (time.time() - last_checked) < AUTO_UPDATE_CHECK_INTERVAL_SECONDS:
+            return
+
+        if self._startup_update_check_thread is not None and self._startup_update_check_thread.isRunning():
+            return
+
+        thread = UpdateCheckThread(self, current_version=APP_VERSION)
+        thread.checkSucceeded.connect(self._on_startup_update_check_succeeded)
+        thread.finished.connect(self._on_startup_update_check_finished)
+        self._startup_update_check_thread = thread
+        start_managed_thread(thread)
+
+    @pyqtSlot(object)
+    def _on_startup_update_check_succeeded(self, info: UpdateInfo) -> None:
+        self._hotkey_settings.setValue(LAST_UPDATE_CHECK_SETTINGS_KEY, int(time.time()))
+        self._hotkey_settings.sync()
+
+        if not info.is_update_available:
+            return
+        skipped = str(self._hotkey_settings.value(SKIPPED_VERSION_SETTINGS_KEY, "", type=str) or "").strip()
+        if skipped and skipped == info.latest_version:
+            return
+        if self.is_presentation_session_active:
+            return
+        if self.update_dialog is not None and self.update_dialog.isVisible():
+            return
+        self._show_update_dialog(preloaded_update=info)
+
+    @pyqtSlot()
+    def _on_startup_update_check_finished(self) -> None:
+        self._startup_update_check_thread = None
+
+    @pyqtSlot()
+    def _show_update_dialog(self, preloaded_update: Union[UpdateInfo, None] = None) -> None:
+        try:
+            if self.update_dialog is not None and self.update_dialog.isVisible():
+                self.update_dialog.raise_()
+                self.update_dialog.activateWindow()
+                return
+            dialog = UpdateDialog(
+                self,
+                settings=self._hotkey_settings,
+                preloaded_update=preloaded_update,
+                on_prepare_app_exit=self._prepare_app_exit_for_update,
+                on_trigger_app_exit=self._trigger_app_exit_for_update,
+            )
+            self.update_dialog = dialog
+            try:
+                dialog.exec()
+            finally:
+                if self.update_dialog is dialog:
+                    self.update_dialog = None
+                dialog.deleteLater()
+        except Exception as e:
+            error_msg = f"Could not open Software Update dialog.\nError: {e}"
+            print(f"Error opening Software Update dialog: {e}")
+            traceback.print_exc()
+            QMessageBox.critical(self, "Error", error_msg)
+
+    def _prepare_app_exit_for_update(self) -> bool:
+        if self.is_presentation_session_active:
+            reply = QMessageBox.question(
+                self,
+                "Active Presentation Session",
+                (
+                    "A presentation session is currently running.\n"
+                    "End the session and restart to install the update?"
+                ),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return False
+            if not self._exit_presentation_session():
+                return False
+        elif self.timeline_editor and self.timeline_editor.has_dm_runtime_overrides():
+            if not self._resolve_dm_overrides_on_session_end():
+                return False
+
+        if self._snapshot_active_encounter_runtime():
+            self.mark_project_as_modified(True)
+
+        if self.project_modified:
+            reply = QMessageBox.question(
+                self,
+                "Unsaved Changes",
+                "You have unsaved changes. Do you want to save before restarting to update?",
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Save,
+            )
+            if reply == QMessageBox.StandardButton.Save:
+                if not self.save_project():
+                    return False
+            elif reply == QMessageBox.StandardButton.Cancel:
+                return False
+        return True
+
+    def _trigger_app_exit_for_update(self) -> None:
+        self._closing_for_update = True
+        if self.player_view_window and self.player_view_window.isVisible():
+            self.player_view_window.close()
+        if self.dm_control_panel and self.dm_control_panel.isVisible():
+            self.dm_control_panel.close()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            QTimer.singleShot(0, app.quit)
+
     @pyqtSlot(str)
     def update_preview_image(self, image_path: str):
         if not self.preview_label: return
@@ -3015,7 +3160,7 @@ class MainWindow(QMainWindow):
             self.battle_music_is_playing = False
         self.stop_audio_playback() # Stop any timeline audio
 
-        if self.project_modified:
+        if self.project_modified and not self._closing_for_update:
             reply = QMessageBox.question(self, 'Unsaved Changes',
                                          'You have unsaved changes. Do you want to save before exiting?',
                                          QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
@@ -3029,6 +3174,17 @@ class MainWindow(QMainWindow):
             event.accept()
 
         if event.isAccepted():
+            if (
+                self._startup_update_check_thread is not None
+                and self._startup_update_check_thread.isRunning()
+            ):
+                thread = self._startup_update_check_thread
+                self._startup_update_check_thread = None
+                try:
+                    thread.checkSucceeded.disconnect()
+                except TypeError:
+                    pass
+                detach_running_thread(thread)
             save_window_geometry(self, "main_window")
             if self.dm_control_panel:
                 save_window_geometry(self.dm_control_panel, "dm_control_panel")

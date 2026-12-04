@@ -4,13 +4,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-VERSION="${1:-1.2.4}"
+DEFAULT_VERSION="$(tr -d '\r\n' < "${PROJECT_ROOT}/VERSION" 2>/dev/null || echo "1.2.5")"
+VERSION="${1:-${DEFAULT_VERSION}}"
 APP_NAME="DND Campaign Presenter"
 APP_BUNDLE_NAME="${APP_NAME}.app"
 OUTPUT_ROOT="${PROJECT_ROOT}/packaging/output"
 STAGING_DIR="${OUTPUT_ROOT}/macos-dmg"
 DMG_NAME="DND-Campaign-Presenter-${VERSION}-macOS.dmg"
 DMG_PATH="${OUTPUT_ROOT}/${DMG_NAME}"
+ZIP_NAME="DND-Campaign-Presenter-${VERSION}-macOS.zip"
+ZIP_PATH="${OUTPUT_ROOT}/${ZIP_NAME}"
 VENV_DIR="${PROJECT_ROOT}/.venv-packaging"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -31,7 +34,7 @@ python -m pip install --upgrade pip
 python -m pip install -r "${PROJECT_ROOT}/requirements.txt" -r "${PROJECT_ROOT}/packaging/requirements-build.txt"
 
 echo "Cleaning previous packaging outputs..."
-rm -rf "${PROJECT_ROOT}/build" "${PROJECT_ROOT}/dist" "${STAGING_DIR}" "${DMG_PATH}"
+rm -rf "${PROJECT_ROOT}/build" "${PROJECT_ROOT}/dist" "${STAGING_DIR}" "${DMG_PATH}" "${ZIP_PATH}"
 mkdir -p "${OUTPUT_ROOT}"
 
 echo "Building frozen macOS app with PyInstaller..."
@@ -59,5 +62,10 @@ hdiutil create \
 
 rm -rf "${STAGING_DIR}"
 
-echo "macOS package created:"
+echo "Creating macOS self-update ZIP artifact..."
+ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE_PATH}" "${ZIP_PATH}"
+
+echo "macOS packages created:"
 echo "  ${DMG_PATH}"
+echo "  ${ZIP_PATH}"
+shasum -a 256 "${DMG_PATH}" "${ZIP_PATH}"
