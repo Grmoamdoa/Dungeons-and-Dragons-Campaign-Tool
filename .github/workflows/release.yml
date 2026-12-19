@@ -145,6 +145,37 @@ jobs:
           APP_RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
           .\packaging\build_windows.ps1 -Version $env:APP_RELEASE_VERSION
+      - name: Verify installed Windows application starts
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          APP_RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+          DND_DISABLE_AUTO_UPDATE: "1"
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $installer = Resolve-Path "packaging/output/DND-Campaign-Presenter-$env:APP_RELEASE_VERSION-Windows-x64-Setup.exe"
+          $target = Join-Path $env:RUNNER_TEMP "Presenter smoke"
+          $setup = Start-Process -FilePath $installer.Path -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$target`"" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+          $exe = Join-Path $target "DND Campaign Presenter.exe"
+          $app = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru
+          try {
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Seconds 1
+              $app.Refresh()
+              if ($app.HasExited) { throw "Application exited during startup" }
+              if ($app.MainWindowTitle -like "*Campaign Presenter*" -and $app.Responding) {
+                Write-Host "Installed window ready: $($app.MainWindowTitle)"
+                break
+              }
+            }
+            if ($i -eq 30) { throw "No responsive Workbench window after 30 seconds" }
+          } finally {
+            if (-not $app.HasExited) {
+              $null = $app.CloseMainWindow()
+              if (-not $app.WaitForExit(5000)) { $app.Kill() }
+            }
+          }
       - name: Run Windows updater tests
         shell: pwsh
         env:

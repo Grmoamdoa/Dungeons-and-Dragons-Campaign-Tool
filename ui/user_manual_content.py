@@ -30,7 +30,10 @@ You build clips in the timeline, trigger encounters from battle markers, then re
 - Duplicate asset paths in a category are skipped.
 
 ## 4) Asset Bin Usage
-- Use tabs to review Images, Audio, and Tokens.
+- In View → Asset Bin Layout, choose Images, Audio or Tokens, then Large Cards, Gallery or Compact List. The app remembers each choice on this device across campaigns.
+- Choose Images, Audio or Tokens. Search matches filenames across the active category. Clear the search box to see all names again.
+- Added keeps import order. Recent puts the last imports first. Name sorts alphabetically and Size shows the largest files first. Sorting leaves the saved campaign order unchanged.
+- Hover over an asset and click its star, or select assets and press `F` to toggle favorites. The star beside the sort menu shows only favorites. Favorites reset when you close or reload the campaign.
 - Drag Images and Audio from Asset Bin to timeline tracks.
 - Drag Tokens to Encounter Setup map preview or the active battle map.
 - Token placement blocks occupied grid cells / token footprints in setup preview and battle-map drop handling.
@@ -54,6 +57,8 @@ You build clips in the timeline, trigger encounters from battle markers, then re
   - Grid show/size/offset
   - Optional battle music from imported audio, including encounter music volume and whether it replays when finished
   - Token placement by drag/drop
+- Turn the Battle Music dial clockwise to raise the volume or counterclockwise to lower it. Scroll for 2% steps or hold Shift while scrolling for 1% steps. Arrow keys adjust by 1%.
+- Click the dial or press Space to mute. Repeat to restore the last nonzero volume, or 65% if the track started muted. Save Encounter keeps the displayed volume, including zero.
 - Preview map controls:
   - Mouse wheel or the `+` / `-` buttons zoom the setup preview.
   - `Fit` resets preview zoom to the full-map fit.

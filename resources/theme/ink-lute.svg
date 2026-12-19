@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="86" viewBox="0 0 300 86">
+<title>The travelling bard</title>
+<g fill="none" stroke="#603a20" stroke-linecap="round" stroke-linejoin="round">
+ <g stroke-width=".85" opacity=".78">
+  <path id="staff" d="M5 40Q35 14 73 31T142 39M169 45Q202 23 235 36T295 39"/>
+  <g xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="#staff" y="4"/><use xlink:href="#staff" y="8"/><use xlink:href="#staff" y="12"/><use xlink:href="#staff" y="16"/></g>
+ </g>
+ <g fill="#57331d">
+  <path d="M24 42Q22 38 31 36V20L46 14V33Q46 37 40 37Q35 36 39 33L45 31V19L32 24V39Q32 43 24 42ZM63 34V15Q65 23 72 26L71 30 64 24V35Q60 41 56 38Q54 35 63 34Z"/>
+  <path d="M224 43Q218 47 216 43Q215 40 223 38V24L240 28V48Q235 53 232 50Q230 47 239 45V32L224 28ZM260 48Q254 53 252 49Q252 45 259 44V25Q262 31 269 32L268 37 260 32Z"/>
+ </g>
+ <path stroke-width=".78" d="M55 72Q89 68 118 72T189 72M71 76Q99 73 129 78M83 81H111M132 80L169 77M172 69L202 68M183 75H218"/>
+ <g transform="translate(120 49) rotate(-17)">
+  <path fill="#90562c" fill-opacity=".85" d="M-36 -7Q-41 27 -15 30Q12 34 42 5V-6Z"/>
+  <path fill="#f4deb0" stroke-width="1.6" d="M44 -6Q22 -15 2 -25Q-34 -37 -37 -3Q-37 23 -15 25Q8 28 43 6Z"/>
+  <path d="M40 -4Q21 -13 0 -23Q-31 -33 -34 -3Q-34 24 -11 23Q9 24 42 4M-33 15Q-21 32 14 19M-25 22Q-9 35 25 14M-15 27L-14 30M-10 27V30M-5 26V29M0 25L1 28M5 23L6 26M10 21L12 24M15 19L17 22M20 16L22 19"/>
+  <circle cx="7" r="10.5"/><circle cx="7" r="8.8" fill="#633b22"/>
+  <path stroke="#f4d59c" stroke-width=".9" d="M7 -8L14 4H0ZM7 8L0 -4H14ZM-1 0L7 -8 15 0 7 8Z"/>
+  <path fill="#5b3624" d="M-18 -10H-14V10H-18ZM35 -6H104V6H35L30 0Z"/>
+  <path fill="#bf8e58" d="M104 -6L119 7 116 14 103 6Z"/>
+  <path d="M106 -4L110 -7M111 0L115 -3M116 4L120 1M106 9L104 12M111 12L109 15M116 14L114 17" stroke-width="2.7"/>
+  <path stroke="#edce90" stroke-width="1" d="M42 -5V5M50 -5V5M59 -5V5M69 -5V5M80 -5V5M92 -5V5"/>
+  <path stroke-width=".65" d="M-16 -4H35M-16 -1H35M-16 1H35M-16 4H35M-28 -10L-22 -16M-30 -6L-23 -13M-31 -2L-24 -9M-30 2L-24 -5M-29 6L-24 1M-27 9L-22 4"/>
+  <path stroke="#fde7bb" stroke-width=".68" d="M33 -3H103M33 0H103M33 3H103"/>
+ </g>
+</g></svg>

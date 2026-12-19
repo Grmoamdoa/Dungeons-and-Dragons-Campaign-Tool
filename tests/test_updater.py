@@ -886,6 +886,7 @@ class UpdateDialogUiSmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             settings = QSettings(str(tmp_path / "test.ini"), QSettings.Format.IniFormat)
+            self.enterContext(mock.patch("ui.window_geometry._settings", return_value=settings))
             info = UpdateInfo(
                 current_version="1.2.4",
                 latest_version="1.2.5",

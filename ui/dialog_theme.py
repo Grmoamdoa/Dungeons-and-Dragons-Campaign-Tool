@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QWidget
 def apply_readable_dialog_theme(widget: QWidget) -> None:
     if widget is None:
         return
+    widget.setProperty("_legacy_themed", True)
 
     palette = widget.palette()
     palette.setColor(QPalette.ColorRole.Window, QColor("#f3f3f3"))
@@ -91,6 +92,7 @@ def apply_readable_dialog_theme(widget: QWidget) -> None:
 def apply_readable_menu_theme(menu: QMenu) -> None:
     if menu is None:
         return
+    menu.setProperty("_legacy_themed", True)
 
     palette = menu.palette()
     palette.setColor(QPalette.ColorRole.Window, QColor("#f7f7f7"))
@@ -130,6 +132,15 @@ def apply_readable_menu_theme(menu: QMenu) -> None:
     )
 
 
+def _is_v13_or_audience_widget(widget: QWidget) -> bool:
+    current: QWidget | None = widget
+    while current is not None:
+        if bool(current.property("_v13_themed")) or bool(current.property("_audience_view")):
+            return True
+        current = current.parentWidget()
+    return False
+
+
 class ReadablePopupThemeFilter(QObject):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() != QEvent.Type.Show:
@@ -137,6 +148,8 @@ class ReadablePopupThemeFilter(QObject):
         if not isinstance(watched, QWidget):
             return False
         if not watched.isWindow():
+            return False
+        if _is_v13_or_audience_widget(watched):
             return False
 
         own_stylesheet = watched.styleSheet().strip()

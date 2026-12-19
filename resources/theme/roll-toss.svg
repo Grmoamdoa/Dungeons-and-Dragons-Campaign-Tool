@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="46" viewBox="0 0 300 46" fill="none">
+  <title>One toss — an ivory D6 touches down as the ruby D20 rebounds</title>
+  <defs>
+    <!-- Tabletop horizon hairline -->
+    <linearGradient id="tableHorizon" x1="10" y1="40.5" x2="294" y2="40.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d8a84e" stop-opacity="0"/>
+      <stop offset="18%" stop-color="#d8a84e" stop-opacity="0.16"/>
+      <stop offset="52%" stop-color="#f2cc73" stop-opacity="0.34"/>
+      <stop offset="82%" stop-color="#d8a84e" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#d8a84e" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Strong ground shadows for readability on deep green stitched leather -->
+    <radialGradient id="shadowSkip" cx="86" cy="40.4" r="10.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#030b07" stop-opacity="0.58"/>
+      <stop offset="55%" stop-color="#04100b" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#04100b" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="shadowDie1" cx="168" cy="40.0" r="20.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#020805" stop-opacity="0.92"/>
+      <stop offset="48%" stop-color="#030d09" stop-opacity="0.68"/>
+      <stop offset="80%" stop-color="#05140e" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#05140e" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="shadowDie2" cx="214" cy="41.0" r="17.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#020906" stop-opacity="0.72"/>
+      <stop offset="52%" stop-color="#04110b" stop-opacity="0.40"/>
+      <stop offset="82%" stop-color="#05150e" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#05150e" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Warm gold motion swoosh gradients -->
+    <linearGradient id="swooshLead" x1="12" y1="20" x2="155" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c99335" stop-opacity="0"/>
+      <stop offset="22%" stop-color="#d9a544" stop-opacity="0.45"/>
+      <stop offset="58%" stop-color="#f2cb6e" stop-opacity="0.88"/>
+      <stop offset="88%" stop-color="#fff0bc" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#f0c45e" stop-opacity="0.55"/>
+    </linearGradient>
+
+    <linearGradient id="swooshSub" x1="22" y1="26" x2="148" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b9832c" stop-opacity="0"/>
+      <stop offset="40%" stop-color="#e3b658" stop-opacity="0.55"/>
+      <stop offset="85%" stop-color="#fce39c" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#e3b658" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="swooshVault" x1="173" y1="36" x2="213" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff1be" stop-opacity="0.95"/>
+      <stop offset="45%" stop-color="#f0c665" stop-opacity="0.90"/>
+      <stop offset="85%" stop-color="#d9a441" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#c99335" stop-opacity="0.12"/>
+    </linearGradient>
+
+    <linearGradient id="swooshForward" x1="224" y1="16" x2="294" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff0bc" stop-opacity="0.88"/>
+      <stop offset="45%" stop-color="#eab956" stop-opacity="0.72"/>
+      <stop offset="85%" stop-color="#c99335" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#c99335" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="sparkGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fff8da"/>
+      <stop offset="55%" stop-color="#f2c866"/>
+      <stop offset="100%" stop-color="#c88d2c"/>
+    </linearGradient>
+
+  </defs>
+
+  <line x1="10" y1="40.5" x2="294" y2="40.5" stroke="url(#tableHorizon)" stroke-width=".9"/>
+  <ellipse cx="86" cy="40.4" rx="10" ry="2" fill="url(#shadowSkip)"/>
+  <ellipse cx="168" cy="40" rx="20" ry="4.3" fill="url(#shadowDie1)"/>
+  <ellipse cx="165" cy="39" rx="8" ry="2" fill="#020805" opacity=".88"/>
+  <ellipse cx="214" cy="41" rx="17" ry="3.6" fill="url(#shadowDie2)"/>
+  <ellipse cx="214" cy="41" rx="8" ry="1.5" fill="#020906" opacity=".4"/>
+
+  <!-- Shared skip, then a higher rebound for the leading die. -->
+  <path d="M12 18Q49 16 86 37Q120 -4 165 37Q121 -1 86 40Q47 18 12 19Z" fill="url(#swooshLead)"/>
+  <path d="M22 25Q52 24 86 39Q118 6 158 36M29 12Q67 11 94 30" stroke="url(#swooshSub)" stroke-width=".95"/>
+  <path d="M79 39Q86 41 93 39M82 36L77 33M91 36L96 33" stroke="#e9bc5c" stroke-width=".95"/>
+  <path d="M174 37Q191 10 211 14Q191 14 176 38Z" fill="url(#swooshVault)"/>
+  <path d="M180 38Q195 23 208 24" stroke="url(#swooshVault)" stroke-width="1.1"/>
+  <path d="M225 14Q259 5 295 18Q259 8 225 16Z" fill="url(#swooshForward)"/>
+  <path d="M226 22Q258 18 289 27M222 28Q251 26 279 35" stroke="url(#swooshForward)" stroke-width=".95"/>
+  <path d="M225 5Q231 9 232 18M229 4Q234 8 235 13M196 26Q199 32 206 35" stroke="#f6cf77" stroke-width="1.1" stroke-linecap="round"/>
+  <g transform="translate(152 9.6) scale(.8)">
+    <defs>
+        <linearGradient id="bone" x1=".3" y1="0" x2=".62" y2="1">
+          <stop stop-color="#ffffed"/><stop offset=".58" stop-color="#ffeac0"/><stop offset="1" stop-color="#e1a866"/>
+        </linearGradient>
+        <linearGradient id="side" x1="0" y1="0" x2=".7" y2="1">
+          <stop stop-color="#eeb369"/><stop offset="1" stop-color="#85441d"/>
+        </linearGradient>
+      </defs>
+      <g transform="rotate(30 20 20)" stroke-linejoin="round">
+        <path d="M4 10Q4 8 6 7L16 3Q17 2.5 20 3L34 6Q36 6.5 36 9V26Q36 28 34 29L26 36Q25 37 22 36L6 32Q4 31 4 29Z" fill="#a15f2a" stroke="#391802" stroke-width="2.5"/>
+        <path d="M5 10L16 4Q17 3 20 4L34 7 24 13Z" fill="#fff4c2" stroke="#ffd473" stroke-width="1.8"/>
+        <path d="M23 13L35 8V26Q35 27 33 29L24 35Z" fill="url(#side)" stroke="#efb755" stroke-width="1.25"/>
+        <path d="M5 11Q5 9 7 9L23 12Q25 12 25 15V33Q25 36 22 35L7 31Q5 30 5 28Z" fill="url(#bone)" stroke="#ffe091" stroke-width="1.8"/>
+        <path d="M6 25V12Q6 10 8 10L22 13" fill="none" stroke="white" stroke-width="1.4"/>
+        <path d="M24 34L24 14Q24 13 25 12L34 8" fill="none" stroke="#fff6cd"/>
+        <g fill="#771a12" stroke="#ffedbb" stroke-width=".65">
+          <circle cx="9.7" cy="15" r="2.4"/><circle cx="20" cy="17" r="2.4"/>
+          <circle cx="15" cy="22" r="2.4"/>
+          <circle cx="9.7" cy="27" r="2.4"/><circle cx="20" cy="29" r="2.4"/>
+        </g>
+        <g fill="#531f14" transform="matrix(1 -.56 0 1 0 17)">
+          <ellipse cx="28" cy="14.6" rx="1.42" ry="2.1"/>
+          <ellipse cx="30.3" cy="19.9" rx="1.42" ry="2.1"/>
+          <ellipse cx="32.6" cy="25" rx="1.48" ry="2.27"/>
+        </g>
+        <ellipse fill="#6e2112" cx="19.5" cy="7.5" rx="3.3" ry="1.44" transform="rotate(10 19.5 7.5)"/>
+      </g>
+  </g>
+  <g transform="translate(195 0.25) scale(.78)">
+    <defs>
+        <linearGradient id="ruby" x1=".4" y1=".15" x2=".6" y2="1">
+          <stop stop-color="#ff5b3b"/><stop offset=".54" stop-color="#c91a1a"/><stop offset="1" stop-color="#750614"/>
+        </linearGradient>
+        <linearGradient id="gold" x1=".3" y1="0" x2=".72" y2="1">
+          <stop stop-color="#fff9bd"/><stop offset=".45" stop-color="#ffcf66"/><stop offset="1" stop-color="#bb682c"/>
+        </linearGradient>
+      </defs>
+      <g transform="rotate(-17 22 22)" stroke-linejoin="round">
+        <path d="M22 2L39.3 12V32L22 42 4.7 32V12Z" stroke="#3d160a" stroke-width="3.3" fill="#780b12"/>
+        <path fill="#fb6b41" d="M4.7 12L22 2V8Z"/>
+        <path fill="#c1261b" d="M22 2L39.3 12 22 8Z"/>
+        <path fill="#f0452a" d="M4.7 12L22 8 9 29.5Z"/>
+        <path fill="#ab1019" d="M22 8L39.3 12 35 29.5Z"/>
+        <path fill="#530a16" d="M39.3 12V32L35 29.5Z M22 42L35 29.5 39.3 32Z"/>
+        <path fill="#8f1013" d="M9 29.5H35L22 42Z"/>
+        <path fill="#d72b1d" d="M4.7 32L9 29.5 22 42Z"/>
+        <path fill="url(#ruby)" d="M22 8L35 29.5H9Z"/>
+        <path fill="none" stroke="url(#gold)" stroke-width="1.55" d="M22 2L39.3 12V32L22 42 4.7 32V12Z"/>
+        <path fill="none" stroke="#ffbf59" stroke-width="1" d="M22 2V8L39.3 12 35 29.5 39.3 32M4.7 12L22 8 35 29.5 22 42 9 29.5 4.7 12M4.7 32L9 29.5H35M9 29.5L22 8"/>
+        <path fill="none" stroke="#fff7cb" stroke-width="1.15" d="M4.7 17V12L22 2M14 21L22 8 30 10"/>
+        <g fill="none" stroke="#fff3ba" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M16.5 21Q16.8 18.7 18.9 18.7Q21 18.7 21 20.7Q21 22.2 16.4 26H21"/>
+          <ellipse cx="25" cy="22.35" rx="2.25" ry="3.75"/>
+        </g>
+        <g fill="none" stroke="#ffdb8b" stroke-width="1.18" stroke-linecap="round" stroke-linejoin="round">
+          <path transform="rotate(180 22 34.5)" d="M20 33Q20 31.7 22 31.7Q24 31.7 24 33Q24 34 20 36.5H24"/>
+          <g transform="rotate(-59 11.5 15.8)">
+            <ellipse cx="11.5" cy="14.5" rx="1.75" ry="1.2"/>
+            <ellipse cx="11.5" cy="17.2" rx="2" ry="1.4"/>
+          </g>
+          <path transform="rotate(59 32 16)" d="M28.8 14.4L29.8 13.6V18.6M34.7 18.6V13.6L31.6 17.1H35.6"/>
+        </g>
+      </g>
+  </g>
+  <g transform="translate(9 1)">
+    <!-- Crisp golden tabletop shockwave crescents -->
+    <path d="M144.5,38.4 Q155.1,41.6 166.2,38.2" stroke="#f7d57d" stroke-width="1.25" stroke-linecap="round" stroke-opacity="0.9"/>
+    <path d="M140.0,39.5 Q155.1,43.3 171.0,39.2" stroke="#d5a03d" stroke-width="0.8" stroke-linecap="round" stroke-opacity="0.52"/>
+
+    <!-- Radial kinetic impact ticks -->
+    <line x1="147.0" y1="36.2" x2="140.8" y2="33.4" stroke="#ffe9a6" stroke-width="1.2" stroke-linecap="round"/>
+    <line x1="145.8" y1="38.6" x2="139.2" y2="39.2" stroke="#f0c45e" stroke-width="1.05" stroke-linecap="round"/>
+    <line x1="163.2" y1="38.2" x2="169.8" y2="37.4" stroke="#ffe9a6" stroke-width="1.15" stroke-linecap="round"/>
+    <line x1="166.2" y1="35.6" x2="171.6" y2="33.4" stroke="#f0c45e" stroke-width="1.0" stroke-linecap="round"/>
+
+    <!-- Bright impact contact flash star -->
+    <polygon points="148.6,34.4 149.6,36.6 151.8,37.4 149.6,38.2 148.6,40.2 147.6,38.2 145.4,37.4 147.6,36.6" fill="url(#sparkGold)"/>
+  </g>
+
+  <path fill="url(#sparkGold)" d="M86 35L87 38 91 39 87 40 86 43 85 40 81 39 85 38Z
+    M122 8L123 11 126 12 123 13 122 16 121 13 118 12 121 11Z
+    M188 6L189 9 192 10 189 11 188 14 187 11 184 10 187 9Z
+    M256 9L257 11 259 12 257 13 256 15 255 13 253 12 255 11Z"/>
+  <g fill="#f4c569">
+    <circle cx="54" cy="22" r=".9"/><circle cx="106" cy="26" r=".85"/>
+    <circle cx="193" cy="31" r=".9"/><circle cx="243" cy="20" r=".9"/>
+    <circle cx="279" cy="24" r="1"/>
+  </g>
+</svg>

@@ -5,7 +5,7 @@ from typing import Union
 
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QPixmap
-from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 
 class PlayerViewWindow(QWidget):
@@ -13,6 +13,7 @@ class PlayerViewWindow(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setProperty("_audience_view", True)
         self.setWindowTitle("D&D Player View")
         self.setStyleSheet("background-color: black;")
 
@@ -23,6 +24,8 @@ class PlayerViewWindow(QWidget):
         layout.setSpacing(0)
 
         self.display_label = QLabel("Waiting for presentation...")
+        self.display_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.display_label.setMinimumSize(1, 1)
         self.display_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.display_label.setStyleSheet("color: white; font-size: 22px; background-color: black;")
         layout.addWidget(self.display_label)
@@ -51,7 +54,7 @@ class PlayerViewWindow(QWidget):
 
         self._current_pixmap = QPixmap(pixmap)
         scaled = self._current_pixmap.scaled(
-            self.display_label.size(),
+            self.get_render_size(),
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
@@ -64,10 +67,7 @@ class PlayerViewWindow(QWidget):
         self.display_label.setText(text)
 
     def get_render_size(self) -> QSize:
-        size = self.display_label.size()
-        if size.width() > 0 and size.height() > 0:
-            return size
-        return self.size()
+        return self.size().expandedTo(QSize(1, 1))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

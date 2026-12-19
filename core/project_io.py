@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -119,6 +120,24 @@ def _materialize_display_asset_path(
     return target_path
 
 
+def _iter_stage_asset_fields(encounter: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str]]:
+    tiers = encounter.get("map_tiers")
+    if not isinstance(tiers, list):
+        return
+    for tier in tiers:
+        if not isinstance(tier, dict):
+            continue
+        if "map_path" in tier:
+            yield tier, "map_path"
+        tokens = tier.get("tokens")
+        if isinstance(tokens, list):
+            for token in tokens:
+                if isinstance(token, dict):
+                    for field in ("path", "skin_path"):
+                        if field in token:
+                            yield token, field
+
+
 def _iter_referenced_asset_paths(project_data: dict[str, Any]) -> set[str]:
     paths: set[str] = set()
 
@@ -154,9 +173,15 @@ def _iter_referenced_asset_paths(project_data: dict[str, Any]) -> set[str]:
                 if isinstance(tokens, list):
                     for token in tokens:
                         if isinstance(token, dict):
-                            token_path = token.get("path")
-                            if isinstance(token_path, str) and token_path:
-                                paths.add(_normalize_asset_path(token_path))
+                            for field in ("path", "skin_path"):
+                                token_path = token.get(field)
+                                if isinstance(token_path, str) and token_path:
+                                    paths.add(_normalize_asset_path(token_path))
+
+                for item, field in _iter_stage_asset_fields(clip):
+                    stage_asset_path = item[field]
+                    if isinstance(stage_asset_path, str) and stage_asset_path:
+                        paths.add(_normalize_asset_path(stage_asset_path))
 
     token_profiles = project_data.get("token_profiles", {})
     if isinstance(token_profiles, dict):
@@ -187,6 +212,11 @@ def _iter_referenced_asset_paths(project_data: dict[str, Any]) -> set[str]:
                         skin_path = token.get("skin_path")
                         if isinstance(skin_path, str) and skin_path:
                             paths.add(_normalize_asset_path(skin_path))
+
+            for item, field in _iter_stage_asset_fields(runtime):
+                stage_asset_path = item[field]
+                if isinstance(stage_asset_path, str) and stage_asset_path:
+                    paths.add(_normalize_asset_path(stage_asset_path))
 
     return paths
 
@@ -226,6 +256,10 @@ def _replace_paths_with_asset_uris(project_data: dict[str, Any], path_to_asset_i
                         token["path"] = rewrite_path(token.get("path"))
                         token["skin_path"] = rewrite_path(token.get("skin_path"))
 
+            if clip.get("track") == "Battle":
+                for item, field in _iter_stage_asset_fields(clip):
+                    item[field] = rewrite_path(item[field])
+
     profiles = data.get("token_profiles", {})
     if isinstance(profiles, dict):
         rewritten_profiles: dict[str, Any] = {}
@@ -247,6 +281,9 @@ def _replace_paths_with_asset_uris(project_data: dict[str, Any], path_to_asset_i
                     if isinstance(token, dict):
                         token["path"] = rewrite_path(token.get("path"))
                         token["skin_path"] = rewrite_path(token.get("skin_path"))
+
+            for item, field in _iter_stage_asset_fields(runtime):
+                item[field] = rewrite_path(item[field])
 
     data["version"] = LATEST_PROJECT_VERSION
     return data
@@ -286,6 +323,10 @@ def _replace_asset_uris_with_paths(project_data: dict[str, Any], asset_id_to_pat
                         token["path"] = resolve_uri(token.get("path"))
                         token["skin_path"] = resolve_uri(token.get("skin_path"))
 
+            if clip.get("track") == "Battle":
+                for item, field in _iter_stage_asset_fields(clip):
+                    item[field] = resolve_uri(item[field])
+
     profiles = data.get("token_profiles", {})
     if isinstance(profiles, dict):
         rewritten_profiles: dict[str, Any] = {}
@@ -306,6 +347,9 @@ def _replace_asset_uris_with_paths(project_data: dict[str, Any], asset_id_to_pat
                     if isinstance(token, dict):
                         token["path"] = resolve_uri(token.get("path"))
                         token["skin_path"] = resolve_uri(token.get("skin_path"))
+
+            for item, field in _iter_stage_asset_fields(runtime):
+                item[field] = resolve_uri(item[field])
 
     return data
 
@@ -341,11 +385,21 @@ def save_project_package(file_path: str, project_data: dict[str, Any]) -> None:
     manifest_data["package_format"] = PACKAGE_FORMAT
     manifest_data["asset_index"] = asset_index
 
-    with zipfile.ZipFile(file_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr(PACKAGE_MANIFEST_NAME, json.dumps(manifest_data, indent=2))
-        for source_path, asset_id in path_to_asset_id.items():
-            target_info = asset_index[asset_id]
-            archive.write(source_path, target_info["filename"])
+    # Build beside the destination so a failed archive write cannot damage an
+    # existing campaign and replacement stays on the same filesystem.
+    directory = os.path.dirname(os.path.abspath(file_path))
+    with tempfile.NamedTemporaryFile(dir=directory, prefix=".dcp-", delete=False) as temporary:
+        temporary_path = temporary.name
+    try:
+        with zipfile.ZipFile(temporary_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(PACKAGE_MANIFEST_NAME, json.dumps(manifest_data, indent=2))
+            for source_path, asset_id in path_to_asset_id.items():
+                target_info = asset_index[asset_id]
+                archive.write(source_path, target_info["filename"])
+        os.replace(temporary_path, file_path)
+    finally:
+        if os.path.exists(temporary_path):
+            os.unlink(temporary_path)
 
 
 def load_project_file(file_path: str) -> LoadedProject:

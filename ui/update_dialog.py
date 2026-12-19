@@ -7,17 +7,16 @@ import threading
 import time
 from typing import Callable
 
+from PyQt6 import sip
 from PyQt6.QtCore import QSettings, QThread, QUrl, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -34,6 +33,8 @@ from core.updater import (
     launch_prepared_update,
 )
 from core.version import APP_NAME, APP_VERSION, GITHUB_RELEASES_URL
+from .theme import BrassCheckBox, EnamelButton, LeatherFrame, ParchmentCard, ScopeBadge, apply_v13_theme
+from .theme.tokens import CONTROL_GAP
 from .window_geometry import install_dialog_geometry_persistence
 
 AUTO_UPDATE_CHECK_SETTINGS_KEY = "updates/auto_check_enabled"
@@ -56,6 +57,9 @@ def start_managed_thread(thread: QThread) -> None:
 
 def detach_running_thread(thread: QThread) -> None:
     """Safely detach *thread* from a closing widget without risking QThread abort."""
+    if sip.isdeleted(thread):
+        _LIVE_UPDATER_THREADS.discard(thread)
+        return
     thread.setParent(None)
     if not thread.isRunning():
         _finalize_managed_thread(thread)
@@ -63,7 +67,10 @@ def detach_running_thread(thread: QThread) -> None:
 
 def _finalize_managed_thread(thread: QThread) -> None:
     _LIVE_UPDATER_THREADS.discard(thread)
-    thread.deleteLater()
+    if isinstance(thread, UpdateDownloadThread):
+        thread.cleanup_unclaimed_staging()
+    if not sip.isdeleted(thread):
+        thread.deleteLater()
 
 
 def _format_bytes(num_bytes: int) -> str:
@@ -144,9 +151,23 @@ class UpdateDownloadThread(QThread):
         self._update_info = update_info
         self._download_id = int(download_id)
         self._cancel_event = threading.Event()
+        self._staging_lock = threading.Lock()
+        self._unclaimed_staging_dir = None
 
     def request_cancel(self) -> None:
         self._cancel_event.set()
+
+    def claim_staging(self, staging_dir) -> None:
+        with self._staging_lock:
+            if self._unclaimed_staging_dir == staging_dir:
+                self._unclaimed_staging_dir = None
+
+    def cleanup_unclaimed_staging(self) -> None:
+        with self._staging_lock:
+            staging_dir = self._unclaimed_staging_dir
+            self._unclaimed_staging_dir = None
+        if staging_dir is not None:
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
     def run(self) -> None:
         self.stageChanged.emit(self._download_id, "Downloading update package...")
@@ -177,11 +198,14 @@ class UpdateDownloadThread(QThread):
             self.downloadFailed.emit(self._download_id, str(exc) or repr(exc))
             return
 
-        # Re-check cancellation right before emitting success.
-        if self._cancel_event.is_set():
-            shutil.rmtree(prepared.staging_dir, ignore_errors=True)
-            self.downloadCancelled.emit(self._download_id)
-            return
+        # Track staging ownership before checking cancellation/emitting so closing
+        # the dialog in the final race window can never orphan the staged folder.
+        with self._staging_lock:
+            if self._cancel_event.is_set():
+                shutil.rmtree(prepared.staging_dir, ignore_errors=True)
+                self.downloadCancelled.emit(self._download_id)
+                return
+            self._unclaimed_staging_dir = prepared.staging_dir
 
         self.downloadSucceeded.emit(self._download_id, prepared)
 
@@ -231,70 +255,92 @@ class UpdateDialog(QDialog):
             self._set_idle_ready_state()
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setSpacing(10)
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        shell = LeatherFrame(self)
+        outer_layout.addWidget(shell)
+        layout = QVBoxLayout(shell)
+        layout.setSpacing(CONTROL_GAP)
 
-        self.headline_label = QLabel("Checking for updates...")
-        headline_font = self.headline_label.font()
-        headline_font.setPointSize(max(12, headline_font.pointSize() + 3))
-        headline_font.setBold(True)
-        self.headline_label.setFont(headline_font)
+        self.version_label = ScopeBadge(f"Current version: v{APP_VERSION}")
+        summary_card = ParchmentCard(
+            "Checking for updates...", shell, header_widget=self.version_label
+        )
+        layout.addWidget(summary_card)
+        self.headline_label = summary_card.title_label
         self.headline_label.setWordWrap(True)
-        layout.addWidget(self.headline_label)
-
-        self.version_label = QLabel(f"Current version: v{APP_VERSION}")
-        self.version_label.setWordWrap(True)
-        layout.addWidget(self.version_label)
 
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
-        layout.addWidget(self.status_label)
+        summary_card.content_layout.addWidget(self.status_label)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setTextVisible(True)
         self.progress_bar.setVisible(False)
-        layout.addWidget(self.progress_bar)
+        summary_card.content_layout.addWidget(self.progress_bar)
 
-        self.notes_header_label = QLabel("Release Notes:")
-        self.notes_header_label.setVisible(False)
-        layout.addWidget(self.notes_header_label)
-
+        self._notes_card = ParchmentCard("Release Notes", shell)
+        self.notes_header_label = self._notes_card.title_label
         self.notes_edit = QPlainTextEdit()
         self.notes_edit.setReadOnly(True)
-        self.notes_edit.setVisible(False)
+        self.notes_edit.setProperty("themeReadingPane", True)
+        self.notes_edit.setAccessibleName("Release Notes")
         self.notes_edit.setPlaceholderText("No release notes were provided for this release.")
-        layout.addWidget(self.notes_edit, 1)
+        self._notes_card.content_layout.addWidget(self.notes_edit, 1)
+        layout.addWidget(self._notes_card, 1)
+        self._set_release_notes_visible(False)
 
         self.notice_label = QLabel("")
         self.notice_label.setWordWrap(True)
+        self.notice_label.setProperty("themeOverride", True)
         self.notice_label.setVisible(False)
         layout.addWidget(self.notice_label)
 
-        self.auto_check_checkbox = QCheckBox("Automatically check for updates on startup")
+        layout.addStretch(0)
+        self.auto_check_checkbox = BrassCheckBox("Automatically check for updates on startup")
         auto_enabled = self._settings.value(AUTO_UPDATE_CHECK_SETTINGS_KEY, True, type=bool)
         self.auto_check_checkbox.setChecked(bool(auto_enabled))
         layout.addWidget(self.auto_check_checkbox)
 
+        release_row = QHBoxLayout()
+        release_row.setSpacing(CONTROL_GAP)
         button_row = QHBoxLayout()
-        self.open_release_button = QPushButton("Open Release Page")
-        self.skip_version_button = QPushButton("Skip This Version")
+        button_row.setSpacing(CONTROL_GAP)
+        self.open_release_button = EnamelButton("Open Release Page", variant="secondary")
+        self.skip_version_button = EnamelButton("Skip This Version", variant="secondary")
         self.skip_version_button.setVisible(False)
 
-        self.check_again_button = QPushButton("Check Again")
+        self.check_again_button = EnamelButton("Check Again", variant="accent")
         self.check_again_button.setVisible(False)
 
-        self.primary_button = QPushButton("Download && Install")
+        self.primary_button = EnamelButton(
+            "Download && Install", variant="primary", icon_name="download-update"
+        )
         self.primary_button.setVisible(False)
 
-        self.cancel_or_close_button = QPushButton("Close")
+        self.cancel_or_close_button = EnamelButton("Close", variant="secondary")
 
-        button_row.addWidget(self.open_release_button)
-        button_row.addWidget(self.skip_version_button)
+        release_row.addWidget(self.open_release_button)
+        release_row.addWidget(self.skip_version_button)
+        release_row.addStretch(1)
         button_row.addStretch(1)
         button_row.addWidget(self.check_again_button)
         button_row.addWidget(self.primary_button)
         button_row.addWidget(self.cancel_or_close_button)
+        layout.addLayout(release_row)
         layout.addLayout(button_row)
+        apply_v13_theme(self, "mixed")
+
+    def _set_release_notes_visible(self, visible: bool) -> None:
+        self._notes_card.setVisible(visible)
+        self.notes_header_label.setVisible(visible)
+        self.notes_edit.setVisible(visible)
+
+    def _set_cancel_or_close_text(self, text: str) -> None:
+        self.cancel_or_close_button.setText(text)
+        self.cancel_or_close_button.set_variant(
+            "destructive" if text == "Cancel Download" else "secondary"
+        )
 
     def _connect_signals(self) -> None:
         self.auto_check_checkbox.toggled.connect(self._handle_auto_check_toggled)
@@ -306,16 +352,16 @@ class UpdateDialog(QDialog):
 
     def _set_idle_ready_state(self) -> None:
         self.headline_label.setText(f"{APP_NAME} v{APP_VERSION}")
+        self.version_label.set_kind("authored")
         self.version_label.setText(f"Current version: v{APP_VERSION}")
         self.status_label.setText("Click 'Check Again' to check GitHub Releases for a newer version.")
         self.progress_bar.setVisible(False)
-        self.notes_header_label.setVisible(False)
-        self.notes_edit.setVisible(False)
+        self._set_release_notes_visible(False)
         self.notice_label.setVisible(False)
         self.skip_version_button.setVisible(False)
         self.primary_button.setVisible(False)
         self.check_again_button.setVisible(True)
-        self.cancel_or_close_button.setText("Close")
+        self._set_cancel_or_close_text("Close")
 
     @pyqtSlot(bool)
     def _handle_auto_check_toggled(self, checked: bool) -> None:
@@ -335,18 +381,18 @@ class UpdateDialog(QDialog):
         self._update_info = None
 
         self.headline_label.setText("Checking for updates...")
+        self.version_label.set_kind("authored")
         self.version_label.setText(f"Current version: v{APP_VERSION}")
         self.status_label.setText("Contacting GitHub Releases...")
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFormat("Checking...")
         self.progress_bar.setVisible(True)
-        self.notes_header_label.setVisible(False)
-        self.notes_edit.setVisible(False)
+        self._set_release_notes_visible(False)
         self.notice_label.setVisible(False)
         self.skip_version_button.setVisible(False)
         self.primary_button.setVisible(False)
         self.check_again_button.setVisible(False)
-        self.cancel_or_close_button.setText("Close")
+        self._set_cancel_or_close_text("Close")
         self.cancel_or_close_button.setEnabled(True)
 
         thread = UpdateCheckThread(self, current_version=APP_VERSION)
@@ -377,34 +423,34 @@ class UpdateDialog(QDialog):
         if self._closed:
             return
         self.headline_label.setText("Update Check Failed")
+        self.version_label.set_kind("authored")
         self.version_label.setText(f"Current version: v{APP_VERSION}")
         self.status_label.setText(error_message)
         self.progress_bar.setVisible(False)
-        self.notes_header_label.setVisible(False)
-        self.notes_edit.setVisible(False)
+        self._set_release_notes_visible(False)
         self.notice_label.setVisible(False)
         self.skip_version_button.setVisible(False)
         self.primary_button.setVisible(False)
         self.check_again_button.setVisible(True)
-        self.cancel_or_close_button.setText("Close")
+        self._set_cancel_or_close_text("Close")
         self.cancel_or_close_button.setEnabled(True)
 
     def _apply_update_info(self, info: UpdateInfo) -> None:
         self._update_info = info
         self.progress_bar.setVisible(False)
-        self.cancel_or_close_button.setText("Close")
+        self._set_cancel_or_close_text("Close")
         self.cancel_or_close_button.setEnabled(True)
 
         if not info.is_update_available:
             self.headline_label.setText("You're up to date")
+            self.version_label.set_kind("authored")
             self.version_label.setText(
-                f"Installed: v{info.current_version}  |  Latest published: v{info.latest_version}"
+                f"Current version: v{info.current_version}"
             )
             self.status_label.setText(
                 f"{APP_NAME} is already running the latest available version."
             )
-            self.notes_header_label.setVisible(False)
-            self.notes_edit.setVisible(False)
+            self._set_release_notes_visible(False)
             self.notice_label.setVisible(False)
             self.skip_version_button.setVisible(False)
             self.primary_button.setVisible(False)
@@ -412,29 +458,25 @@ class UpdateDialog(QDialog):
             return
 
         self.headline_label.setText(f"Version v{info.latest_version} is available")
-        self.version_label.setText(
-            f"Installed: v{info.current_version}  ->  Available: v{info.latest_version}"
-        )
-        self.notes_header_label.setVisible(True)
-        self.notes_edit.setVisible(True)
+        self.version_label.set_kind("success")
+        version_text = f"v{info.current_version} → v{info.latest_version}"
+        if info.asset and info.asset.size:
+            version_text += f" · {_format_bytes(info.asset.size)}"
+        self.version_label.setText(version_text)
+        self._set_release_notes_visible(True)
         self.notes_edit.setPlainText(
             info.notes or f"Version v{info.latest_version} is ready on GitHub Releases."
         )
         self.skip_version_button.setVisible(True)
         self.check_again_button.setVisible(False)
-        self.cancel_or_close_button.setText("Later")
+        self._set_cancel_or_close_text("Later")
 
         can_auto_install = (
             info.asset is not None and self._install_context.can_self_update
         )
         if can_auto_install:
-            size_text = (
-                f" ({_format_bytes(info.asset.size)})"
-                if (info.asset and info.asset.size)
-                else ""
-            )
             self.status_label.setText(
-                f"Click below to download{size_text}, verify SHA-256, and restart with the new version."
+                "Download and verify the update, then restart with the new version."
             )
             self.primary_button.setText("Download && Install")
             self.primary_button.setEnabled(True)
@@ -472,7 +514,7 @@ class UpdateDialog(QDialog):
         self.primary_button.setEnabled(False)
         self.skip_version_button.setEnabled(False)
         self.open_release_button.setEnabled(False)
-        self.cancel_or_close_button.setText("Cancel Download")
+        self._set_cancel_or_close_text("Cancel Download")
         self.cancel_or_close_button.setEnabled(True)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
@@ -518,6 +560,9 @@ class UpdateDialog(QDialog):
 
     @pyqtSlot(int, object)
     def _on_download_succeeded(self, download_id: int, prepared: PreparedUpdate) -> None:
+        sender = self.sender()
+        if isinstance(sender, UpdateDownloadThread):
+            sender.claim_staging(prepared.staging_dir)
         # Never launch installation if the dialog was closed, cancelled, or superseded.
         if self._closed or download_id != self._active_download_id:
             shutil.rmtree(prepared.staging_dir, ignore_errors=True)
@@ -536,7 +581,7 @@ class UpdateDialog(QDialog):
         self.primary_button.setEnabled(True)
         self.open_release_button.setEnabled(True)
         self.skip_version_button.setEnabled(True)
-        self.cancel_or_close_button.setText("Later")
+        self._set_cancel_or_close_text("Later")
         self.cancel_or_close_button.setEnabled(True)
         self._trigger_install_and_restart()
 
@@ -550,7 +595,7 @@ class UpdateDialog(QDialog):
         self.primary_button.setEnabled(True)
         self.open_release_button.setEnabled(True)
         self.skip_version_button.setEnabled(True)
-        self.cancel_or_close_button.setText("Close")
+        self._set_cancel_or_close_text("Close")
         self.cancel_or_close_button.setEnabled(True)
 
     @pyqtSlot(int)
@@ -563,7 +608,7 @@ class UpdateDialog(QDialog):
         self.primary_button.setEnabled(True)
         self.open_release_button.setEnabled(True)
         self.skip_version_button.setEnabled(True)
-        self.cancel_or_close_button.setText("Later")
+        self._set_cancel_or_close_text("Later")
         self.cancel_or_close_button.setEnabled(True)
 
     def _trigger_install_and_restart(self) -> None:

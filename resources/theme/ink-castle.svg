@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 86" width="300" height="86">
+<title>The watch above the ford</title>
+<defs>
+ <g id="fir" fill="#5b3926">
+  <path d="M0 0L-1 5 -3 9 -1 8 -5 14 -2 13 -7 19 -3 18 -8 24 -3 22 -9 29 -1 26V33H1V26L8 29 4 24 9 25 3 18 7 19 2 13 5 14 1 7 3 9Z"/>
+ </g>
+</defs>
+<g fill="none" stroke="#633e24" stroke-linejoin="round" stroke-linecap="round">
+ <g stroke-width=".74" opacity=".73">
+  <path d="M6 61L28 54 38 47 44 46 69 27 76 34 79 34 88 44 100 48 111 55M43 52L57 46 62 39 69 27 68 37 79 49 88 52M77 42L83 48 92 51M90 44L101 35 108 32 117 41M100 43L108 32M192 46L208 33 215 35 230 21 233 25 239 28 252 42 258 41 269 52 286 57M201 49L219 38 230 21 228 33 238 47 244 50M229 36L237 41 241 45M231 24L239 36 245 39"/>
+  <path d="M27 38H52M43 35H55M77 22H95M82 19H104M195 22H218M247 34H264M239 31H257M86 25H93"/>
+ </g>
+ <path d="M87 13Q91 12 94 16Q95 12 100 12M102 21Q105 20 107 23Q109 20 112 20M200 13Q204 12 207 16Q208 12 213 11"/>
+ <path fill="#65401f" fill-opacity=".09" d="M45 70L82 58 105 54 120 43 133 44 158 39 187 44 211 57 248 68 193 65 176 75 125 73 110 66Z"/>
+ <path d="M12 71L61 65 74 60 90 60 100 54 111 51 119 44 139 42M159 43L183 43 190 48 201 51 209 57 221 58 240 64 265 67 289 72M85 72L108 65 115 57 125 54 132 47 147 45M190 67L179 60 176 51 165 45M277 75L222 69 205 70 184 66" stroke-width="1.25"/>
+ <!-- Crenellated curtain wall with a dark arch and a switchback road. -->
+ <path fill="#f6e4be" d="M124 46V31H130V34H134V31H139V34H143V31H160V34H166V31H171V34H176V31H181V45L153 48Z"/>
+ <path d="M129 37H177M130 39H142M164 39H175M134 43H140M165 42H171"/>
+ <path fill="#5b3926" d="M146 48V42Q151 33 156 42V48Z"/>
+ <path d="M143 48V41Q151 29 159 41V47M147 47Q160 48 150 52L138 56Q126 60 148 62L164 64Q191 70 132 80M155 47Q169 50 153 56Q145 58 163 60Q210 67 162 81"/>
+ <g id="tower">
+  <path fill="#f3dfb6" d="M116 47V29L114 27V23H118V25H121V23H125V25H128V23H132V27L130 29V44Z"/>
+  <path fill="#674025" d="M114 23L123 9 132 23ZM125 29H130V44L125 45Z"/>
+  <path d="M123 10V4L132 6 123 8M116 29H130M119 33V37M119 41H122M117 39H120"/>
+  <path stroke="#f0dba8" stroke-width=".8" d="M117 22L123 12M120 22L123 15"/>
+ </g>
+ <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#tower" x="56" y="0"/>
+ <path fill="#f7e5bf" d="M137 31V16H143V19H147V16H152V19H157V16H163V31Z"/>
+ <path fill="#633f27" d="M156 21H163V31H156ZM140 15L150 3 160 15Z"/>
+ <path d="M137 21H162M141 25V29M146 25V29M152 25V29M151 5V1L162 3 151 5M134 31V23L131 20 135 13 139 20M164 31V21L168 14 172 21 169 24V31"/>
+ <path stroke="#efdbb9" d="M143 14L150 5M146 14L150 9"/>
+ <g stroke-width=".8">
+  <path d="M98 60L111 54 106 59M109 60L121 49M114 60L127 48M119 57L125 52M122 60L135 49M126 59L136 52M174 50L186 61M181 51L193 62M186 52L195 60M193 54L200 60M196 54L206 61M202 56L208 61M179 57L185 63"/>
+  <path d="M40 76H89M55 73H73M80 77H107M105 71L124 67M103 75L135 68M119 75L145 70M173 76L194 71M194 76L218 75M202 73H228M228 78H263M48 80H64M93 81H116M186 81H205"/>
+ </g>
+</g>
+<g xmlns:xlink="http://www.w3.org/1999/xlink">
+ <use xlink:href="#fir" transform="translate(32 48) scale(.68)"/><use xlink:href="#fir" transform="translate(43 37)"/><use xlink:href="#fir" transform="translate(54 49) scale(.6)"/>
+ <use xlink:href="#fir" transform="translate(77 45) scale(.65)"/><use xlink:href="#fir" transform="translate(86 39) scale(.85)"/>
+ <use xlink:href="#fir" transform="translate(218 42) scale(.67)"/><use xlink:href="#fir" transform="translate(226 50) scale(.52)"/>
+ <use xlink:href="#fir" transform="translate(247 37) scale(1.07)"/><use xlink:href="#fir" transform="translate(261 46) scale(.83)"/><use xlink:href="#fir" transform="translate(270 52) scale(.57)"/>
+</g>
+</svg>

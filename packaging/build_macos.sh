@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-DEFAULT_VERSION="$(tr -d '\r\n' < "${PROJECT_ROOT}/VERSION" 2>/dev/null || echo "1.2.5")"
+DEFAULT_VERSION="$(tr -d '\r\n' < "${PROJECT_ROOT}/VERSION" 2>/dev/null || echo "1.3.0")"
 VERSION="${1:-${DEFAULT_VERSION}}"
 APP_NAME="DND Campaign Presenter"
 APP_BUNDLE_NAME="${APP_NAME}.app"

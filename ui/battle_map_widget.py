@@ -13,6 +13,7 @@
 import os
 import re
 import sys
+import html
 import traceback
 import datetime
 import math
@@ -26,20 +27,20 @@ import uuid
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGroupBox,
     QLabel, QPushButton, QSizePolicy, QFrame,
-    QListWidget, QCheckBox, QSpinBox, QPlainTextEdit,
-    QMenu, QInputDialog, QApplication, QMessageBox,
+    QListWidget, QCheckBox, QSpinBox, QPlainTextEdit, QTextEdit,
+    QInputDialog, QApplication, QMessageBox,
     QDialog, QComboBox
 )
 from PyQt6.QtGui import (
      QResizeEvent, QDragEnterEvent, QDropEvent, QDragMoveEvent, QMouseEvent, QWheelEvent,
      QAction, QCursor, QKeyEvent,
      QPainter, QPixmap, QPen, QColor, QPaintEvent, QImage, QContextMenuEvent, QFont, QFontMetrics,
-     QPolygonF
+     QPolygonF, QPainterPath, QRadialGradient, QTextCursor
 )
 # --- Import pyqtSignal ---
 from PyQt6.QtCore import (
     Qt, pyqtSignal, QTimer, QSize, QPoint, QPointF, QRect, QRectF, pyqtSlot,
-    QLineF
+    QLineF, QSignalBlocker
 )
 # PyQt6.QtGui imports were duplicated, removing one instance
 # from PyQt6.QtGui import (
@@ -47,6 +48,9 @@ from PyQt6.QtCore import (
 #      QAction, QCursor, QKeyEvent,
 #      QPainter, QPixmap, QPen, QColor, QPaintEvent, QImage, QContextMenuEvent, QFont, QFontMetrics, QTextOption
 # )
+
+from .theme import EnamelButton, StyledMenu
+from .theme.tokens import BRASS_MID, INK_ON_DARK, LEATHER_DEEP, heading_font, ui_font
 
 # --- Import dependencies safely ---
 try:
@@ -57,10 +61,11 @@ except ImportError:
 
 try:
     # Use the adjusted signature for TokenProfileEditorDialog
-    from .token_profile_editor_dialog import TokenProfileEditorDialog
+    from .token_profile_editor_dialog import TokenProfileEditorDialog, ensure_token_profile_defaults
 except ImportError:
     print(f"CRITICAL WARNING: BattleMapWidget could not import TokenProfileEditorDialog via relative path.")
     TokenProfileEditorDialog = None
+    ensure_token_profile_defaults = None
 try:
     from .action_resolution_dialog import ActionResolutionDialog
 except ImportError:
@@ -200,6 +205,12 @@ ACTIVE_TURN_ARROW_OUTLINE_COLOR = QColor(0, 255, 0, 240)
 ACTIVE_TURN_ARROW_DURATION_SECONDS = 1.7
 ACTIVE_TURN_ARROW_TIMER_MS = 50
 ACTIVE_TURN_ARROW_BOB_CYCLES = 3.0
+HYBRID_TURN_GOLD_BORDER = QColor("#ffdf83")
+HYBRID_TURN_GOLD_GLOW = QColor(255, 192, 72, 145)
+HYBRID_TURN_UMBER_RIM = QColor(76, 39, 14, 205)
+HYBRID_TURN_GLEAM = QColor("#fff4bd")
+HYBRID_SELECTION_CYAN = QColor("#92fff1")
+HYBRID_SELECTION_SHADOW = QColor(4, 28, 34, 230)
 TOKEN_LOAD_ERROR_COLOR = QColor(255, 0, 0)
 DEBUG_MARKER_COLOR = QColor(255, 0, 255)
 MOVEMENT_RANGE_COLOR = QColor(255, 255, 0, 80)
@@ -208,8 +219,8 @@ MOVEMENT_TARGET_OUTLINE_COLOR = QColor(255, 255, 255, 220)
 MOVEMENT_CENTER_MARKER_COLOR = QColor(255, 255, 255, 230)
 MOVEMENT_COUNT_MODE_DEFAULT = "5e_simple"
 MOVEMENT_COUNT_MODES = {"5e_simple", "orthogonal", "dmg_alternating"}
-MOVEMENT_COUNT_TOOLTIP_BG_COLOR = QColor(0, 0, 0, 215)
-MOVEMENT_COUNT_TOOLTIP_BORDER_COLOR = QColor(255, 255, 255, 190)
+MOVEMENT_COUNT_TOOLTIP_BG_COLOR = QColor(LEATHER_DEEP)
+MOVEMENT_COUNT_TOOLTIP_BORDER_COLOR = QColor(BRASS_MID)
 MOVEMENT_COUNT_TOOLTIP_TEXT_COLOR = QColor(255, 255, 255, 245)
 ATTACK_TARGET_CURSOR_COLOR = QColor(255, 0, 0, 150)
 ATTACKER_HIGHLIGHT_COLOR = QColor(200, 0, 0, 100)
@@ -262,6 +273,15 @@ MAX_CONDITION_TEXT_EFFECTIVE_SCREEN_POINT_SIZE = 10.0 # Max apparent size on scr
 CONDITION_TEXT_COLOR = QColor(255, 255, 100)  # Light yellow
 CONDITION_TEXT_MAP_OFFSET_Y_FACTOR = 3 # Multiplied by GRID_LINE_WIDTH (map pixels) for Y offset below token
 CONDITION_DURATION_TICK_PHASES = {"start", "end"}
+
+class _BattleLogText(QTextEdit):
+    def resizeEvent(self, event):
+        scroll = self.verticalScrollBar()
+        following = scroll.maximum() - scroll.value() <= 2
+        super().resizeEvent(event)
+        if following:
+            scroll.setValue(scroll.maximum())
+
 
 class _BattleLogResizeHandle(QWidget):
     def __init__(self, drag_callback, parent=None):
@@ -330,6 +350,12 @@ class BattleMapWidget(QWidget):
     initiativeSetupShortcutRequested = pyqtSignal()
     fullManualModeChanged = pyqtSignal(bool)
     manualControlsChanged = pyqtSignal()
+    stageChanged = pyqtSignal()
+    gridDisplayChanged = pyqtSignal()
+    gridCoordinatesChanged = pyqtSignal(bool)
+    paintToolsChanged = pyqtSignal()
+    tokenSelectionChanged = pyqtSignal(str)
+    tokenClicked = pyqtSignal()
 
     def __init__(
         self,
@@ -369,6 +395,8 @@ class BattleMapWidget(QWidget):
         self._terrain_runtime_touched = False
         self._selected_token_index: Optional[int] = None
         self.show_grid = True
+        self._dm_grid_override: Optional[bool] = None
+        self._docked = False
         self.show_grid_labels = True
         self.grid_size_px = DEFAULT_GRID_SIZE # Grid size in map pixels
         self.grid_offset_x = 0 # Grid origin offset from map origin (map pixels)
@@ -413,7 +441,8 @@ class BattleMapWidget(QWidget):
         self.is_animating_move = False
         self.animation_path = []
         self.animation_step_index = 0
-        self.animation_token_index: Optional[int] = None
+        self.animation_token_id: Optional[str] = None
+        self.animation_stage_id: Optional[str] = None
         self.animation_timer = QTimer(self)
         self.animation_timer.timeout.connect(self._animate_move_step)
         self._active_turn_indicator_timer = QTimer(self)
@@ -426,8 +455,8 @@ class BattleMapWidget(QWidget):
         # Event Log state
         self.log_messages = deque(maxlen=LOG_HISTORY_MAX_LINES)
         self._log_panel_margin = LOG_PADDING
-        self._log_panel_width = LOG_RECT_WIDTH
-        self._log_panel_height = LOG_RECT_HEIGHT
+        self._log_collapsed = False
+        self._battle_log_preferred_size = QSize(LOG_RECT_WIDTH, LOG_RECT_HEIGHT)
         # self.log_font = QFont("Monospace", 9) # Already defined above
 
         self.initiative_order: list = []
@@ -519,18 +548,32 @@ class BattleMapWidget(QWidget):
         return refreshed_pixmap is not None
 
     # --- Coordinate Conversion Helpers ---
+    def _map_viewport(self) -> QRectF:
+        gutter = 24 if self.show_grid_coords else 0
+        return QRectF(self.rect()).adjusted(gutter, gutter, 0, 0)
+
     def _widget_to_map_pos(self, widget_pos: Union[QPoint, QPointF]) -> QPointF:
         if self._zoom_level == 0: return QPointF()
-        return QPointF(widget_pos) / self._zoom_level + self.view_offset
+        return (QPointF(widget_pos) - self._map_viewport().topLeft()) / self._zoom_level + self.view_offset
 
     def _map_to_widget_pos(self, map_pos: Union[QPoint, QPointF]) -> QPointF:
-        return (QPointF(map_pos) - self.view_offset) * self._zoom_level
+        return self._map_viewport().topLeft() + (QPointF(map_pos) - self.view_offset) * self._zoom_level
 
     def _emit_camera_state_changed(self) -> None:
         self.cameraStateChanged.emit()
 
+    def _map_image_rect(self) -> QRectF:
+        return QRectF(self._map_pixmap.rect()) if self._map_pixmap else QRectF()
+
     def _map_to_grid_pos(self, map_pos: QPointF) -> Optional[Tuple[int, int]]:
-        if self.grid_size_px <= 0: return None
+        image = self._map_image_rect()
+        if (
+            self.grid_size_px <= 0
+            or not image.contains(map_pos)
+            or map_pos.x() >= image.right()
+            or map_pos.y() >= image.bottom()
+        ):
+            return None
         grid_x = int((map_pos.x() - self.grid_offset_x) // self.grid_size_px)
         grid_y = int((map_pos.y() - self.grid_offset_y) // self.grid_size_px)
         return grid_x, grid_y
@@ -594,9 +637,11 @@ class BattleMapWidget(QWidget):
     def _iter_grid_rect_cells(self, start_grid: Tuple[int, int], end_grid: Tuple[int, int]):
         min_x, max_x = sorted((int(start_grid[0]), int(end_grid[0])))
         min_y, max_y = sorted((int(start_grid[1]), int(end_grid[1])))
+        image = self._map_image_rect()
         for gx in range(min_x, max_x + 1):
             for gy in range(min_y, max_y + 1):
-                yield gx, gy
+                if image.intersects(self._grid_to_map_rect((gx, gy))):
+                    yield gx, gy
 
     @staticmethod
     def normalize_fog_mode(mode: Any) -> str:
@@ -684,10 +729,16 @@ class BattleMapWidget(QWidget):
             serialized.append({"grid_x": grid_x, "grid_y": grid_y})
         return serialized
 
+    def get_paint_tool_state(self) -> tuple[bool, bool, str, str]:
+        return self._fog_add_enabled, self._terrain_add_enabled, self._fog_mode, self._fog_color
+
     def set_fog_tool_settings(self, enabled: bool, mode: Any = None, color: Any = None) -> None:
         self._fog_add_enabled = bool(enabled)
         if self._fog_add_enabled:
-            self.set_difficult_terrain_tool_enabled(False)
+            self._terrain_add_enabled = False
+            self._terrain_drag_start_grid = None
+            self._terrain_drag_current_grid = None
+            self._terrain_drag_mode = None
         if mode is not None:
             self._fog_mode = self.normalize_fog_mode(mode)
         if color is not None:
@@ -697,9 +748,10 @@ class BattleMapWidget(QWidget):
         self._fog_drag_mode = None
         if self._fog_add_enabled and not self._is_in_any_selection_mode() and not self._generated_token_placement_request:
             self.setCursor(Qt.CursorShape.CrossCursor)
-        elif not self._fog_add_enabled:
+        elif not self._fog_add_enabled and not self._terrain_add_enabled:
             self.unsetCursor()
         self.update()
+        self.paintToolsChanged.emit()
 
     def set_difficult_terrain_tool_enabled(self, enabled: bool) -> None:
         self._terrain_add_enabled = bool(enabled)
@@ -716,6 +768,7 @@ class BattleMapWidget(QWidget):
         elif not self._fog_add_enabled:
             self.unsetCursor()
         self.update()
+        self.paintToolsChanged.emit()
 
     def _paint_fog_rect(self, start_grid: Tuple[int, int], end_grid: Tuple[int, int]) -> bool:
         changed = False
@@ -767,17 +820,21 @@ class BattleMapWidget(QWidget):
         self.tokenDataModified.emit()
         self.update()
 
-    def _token_overlaps_player_hidden_fog(self, token_data: dict[str, Any]) -> bool:
-        try:
-            grid_pos = (int(token_data.get("grid_x")), int(token_data.get("grid_y")))
-        except (TypeError, ValueError):
-            return False
-        footprint_w, footprint_h = self._get_token_footprint(token_data)
+    def _footprint_overlaps_fog(
+        self,
+        grid_pos: tuple[int, int],
+        footprint_w: int,
+        footprint_h: int,
+        mode: Optional[str] = None,
+    ) -> bool:
         for cell in self._iter_footprint_cells(grid_pos, footprint_w, footprint_h):
-            fog_entry = self.fog_squares.get(cell)
-            if isinstance(fog_entry, dict) and self.normalize_fog_mode(fog_entry.get("mode")) == FOG_MODE_HIDE_TOKEN:
+            fog = self.fog_squares.get(cell)
+            if isinstance(fog, dict) and (mode is None or self.normalize_fog_mode(fog.get("mode")) == mode):
                 return True
         return False
+
+    def _token_overlaps_fog(self, token: dict[str, Any], mode: Optional[str] = None) -> bool:
+        return self._footprint_overlaps_fog(self._get_token_anchor_grid(token), *self._get_token_footprint(token), mode)
 
     @staticmethod
     def normalize_player_visibility(value: Any) -> str:
@@ -790,90 +847,28 @@ class BattleMapWidget(QWidget):
         return self.normalize_player_visibility(token_data.get("player_visibility")) == PLAYER_VISIBILITY_HIDDEN
 
     def _token_hidden_from_player_view(self, token_data: dict[str, Any]) -> bool:
-        return self._token_hidden_from_players(token_data) or self._token_overlaps_player_hidden_fog(token_data)
+        return self._token_hidden_from_players(token_data) or self._token_overlaps_fog(token_data, FOG_MODE_HIDE_TOKEN)
+
+    def _token_concealed_from_players(self, token_data: dict[str, Any]) -> bool:
+        return self._token_hidden_from_players(token_data) or self._token_overlaps_fog(token_data)
+
+    @staticmethod
+    def _grid_column_label(index: int) -> str:
+        value = index + 1 if index >= 0 else -index
+        label = ""
+        while value:
+            value, digit = divmod(value - 1, 26)
+            label = chr(ord("A") + digit) + label
+        return label if index >= 0 else f"−{label}"
 
     def _format_grid_square_label(self, grid_x: Any, grid_y: Any) -> str:
         try:
-            col = int(grid_x) + 1
-            row = int(grid_y) + 1
+            return f"{self._grid_column_label(int(grid_x))}{int(grid_y) + 1}"
         except (TypeError, ValueError):
-            return "C? R?"
-        return f"C{col} R{row}"
+            return "—"
 
     def _format_token_grid_location(self, token_data: dict[str, Any]) -> str:
         return self._format_grid_square_label(token_data.get("grid_x"), token_data.get("grid_y"))
-
-    def _movement_preview_hidden_from_player(self) -> bool:
-        if self.move_origin_token_index is None:
-            return False
-        if not (0 <= self.move_origin_token_index < len(self.tokens_on_map)):
-            return False
-        return self._token_hidden_from_player_view(self.tokens_on_map[self.move_origin_token_index])
-
-    def _filter_player_visible_movement_squares(
-        self,
-        squares: Union[set, list],
-        footprint_w: int = 1,
-        footprint_h: int = 1,
-    ) -> list[tuple[int, int]]:
-        if not squares:
-            return []
-        width, height = self._normalize_token_footprint(footprint_w, footprint_h)
-        visible_squares: list[tuple[int, int]] = []
-        for gx, gy in squares:
-            covered_cells = self._iter_footprint_cells((gx, gy), width, height)
-            if any(
-                isinstance(self.fog_squares.get(cell), dict)
-                and self.normalize_fog_mode(self.fog_squares[cell].get("mode")) == FOG_MODE_HIDE_TOKEN
-                for cell in covered_cells
-            ):
-                continue
-            visible_squares.append((gx, gy))
-        return visible_squares
-
-    def _player_hidden_token_blocked_move_anchors(
-        self,
-        footprint_w: int = 1,
-        footprint_h: int = 1,
-        ignore_token_index: Optional[int] = None,
-    ) -> set[tuple[int, int]]:
-        cosmetic_anchors: set[tuple[int, int]] = set()
-        if not self.is_manual_control_enabled(MANUAL_CONTROL_MOVEMENT) or not self._map_pixmap or self._map_pixmap.isNull() or self.grid_size_px <= 0:
-            return cosmetic_anchors
-
-        width, height = self._normalize_token_footprint(footprint_w, footprint_h)
-        max_anchor_x = int(self._map_pixmap.width() // self.grid_size_px) + 1
-        max_anchor_y = int(self._map_pixmap.height() // self.grid_size_px) + 1
-        hidden_token_cells_by_index: dict[int, set[tuple[int, int]]] = {}
-        visible_token_cells_by_index: dict[int, set[tuple[int, int]]] = {}
-
-        for token_index, token in enumerate(self.tokens_on_map):
-            if token_index == ignore_token_index or not isinstance(token, dict):
-                continue
-            token_cells = self._get_token_occupied_cells(token)
-            if self._token_hidden_from_player_view(token):
-                hidden_token_cells_by_index[token_index] = token_cells
-            else:
-                visible_token_cells_by_index[token_index] = token_cells
-
-        if not hidden_token_cells_by_index:
-            return cosmetic_anchors
-
-        hidden_cells = set().union(*hidden_token_cells_by_index.values())
-        visible_cells = set().union(*visible_token_cells_by_index.values()) if visible_token_cells_by_index else set()
-
-        for gx in range(-1, max_anchor_x + 1):
-            for gy in range(-1, max_anchor_y + 1):
-                anchor = (gx, gy)
-                if not self._is_anchor_footprint_within_map(anchor, width, height):
-                    continue
-                candidate_cells = set(self._iter_footprint_cells(anchor, width, height))
-                if not candidate_cells.intersection(hidden_cells):
-                    continue
-                if candidate_cells.intersection(visible_cells):
-                    continue
-                cosmetic_anchors.add(anchor)
-        return cosmetic_anchors
 
     def _get_token_footprint(self, token_data: dict[str, Any]) -> tuple[int, int]:
         return self._normalize_token_footprint(
@@ -935,7 +930,7 @@ class BattleMapWidget(QWidget):
         for idx, token in enumerate(self.tokens_on_map):
             if idx == ignore_token_index or not isinstance(token, dict):
                 continue
-            if ignore_player_hidden_tokens and self._token_hidden_from_player_view(token):
+            if ignore_player_hidden_tokens and self._token_concealed_from_players(token):
                 continue
             if candidate_cells.intersection(self._get_token_occupied_cells(token)):
                 return idx
@@ -956,6 +951,8 @@ class BattleMapWidget(QWidget):
         )
         if not self._is_anchor_footprint_within_map(grid_pos, width, height):
             return False, f"footprint {width}x{height} at {grid_pos} extends off-map"
+        if ignore_player_hidden_tokens and self._footprint_overlaps_fog(grid_pos, width, height):
+            return False, "footprint overlaps fog"
         overlap_index = self._find_footprint_overlap_token_index(
             grid_pos,
             width,
@@ -1118,11 +1115,16 @@ class BattleMapWidget(QWidget):
         tooltip_height = float(text_rect.height()) + (padding_y * 2.0)
         tooltip_left = target_rect.right() + gap
         tooltip_top = target_rect.top() - tooltip_height - gap
-        if tooltip_top < 0:
+        visible = self._map_viewport()
+        near = self._widget_to_map_pos(visible.topLeft())
+        far = self._widget_to_map_pos(visible.bottomRight())
+        if tooltip_top < near.y():
             tooltip_top = target_rect.bottom() + gap
+        tooltip_left = max(near.x(), min(tooltip_left, far.x() - tooltip_width))
+        tooltip_top = max(near.y(), min(tooltip_top, far.y() - tooltip_height))
         tooltip_rect = QRectF(tooltip_left, tooltip_top, tooltip_width, tooltip_height)
 
-        radius = max(2.0 / zoom, 4.0)
+        radius = tooltip_height / 2.0
         border_width = max(0.75, 1.2 / zoom)
         painter.setPen(QPen(MOVEMENT_COUNT_TOOLTIP_BORDER_COLOR, border_width))
         painter.setBrush(MOVEMENT_COUNT_TOOLTIP_BG_COLOR)
@@ -1132,8 +1134,9 @@ class BattleMapWidget(QWidget):
         painter.restore()
 
     def _widget_to_grid_pos(self, widget_pos: Union[QPoint, QPointF]) -> Optional[Tuple[int, int]]:
-        map_pos = self._widget_to_map_pos(widget_pos)
-        return self._map_to_grid_pos(map_pos)
+        if not self._map_viewport().contains(QPointF(widget_pos)):
+            return None
+        return self._map_to_grid_pos(self._widget_to_map_pos(widget_pos))
 
     def _get_ordered_active_conditions(self, token_data: dict[str, Any]) -> list[str]:
         raw_conditions = token_data.get("active_conditions", set())
@@ -1468,6 +1471,170 @@ class BattleMapWidget(QWidget):
         )
         painter.restore()
 
+    def _draw_hybrid_active_turn_base(self, painter: QPainter, rect_on_map: QRectF) -> None:
+        if self._zoom_level <= 0:
+            return
+        px_to_map = 1.0 / self._zoom_level
+        pad = 2.0 * px_to_map
+        base_rect = rect_on_map.adjusted(-pad, -pad, pad, pad)
+        if base_rect.isEmpty():
+            return
+
+        painter.save()
+        radius = max(base_rect.width(), base_rect.height()) * 0.52
+        gradient = QRadialGradient(base_rect.center(), radius)
+        gradient.setColorAt(0.32, QColor(255, 205, 66, 20))
+        gradient.setColorAt(0.85, QColor(239, 156, 36, 112))
+        gradient.setColorAt(1.0, QColor(255, 192, 72, 140))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(gradient)
+        painter.drawEllipse(base_rect)
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(HYBRID_TURN_GOLD_GLOW, max(0.8, 4.4 * px_to_map)))
+        painter.drawEllipse(base_rect)
+
+        painter.setPen(QPen(HYBRID_TURN_UMBER_RIM, max(0.7, 2.8 * px_to_map)))
+        painter.drawEllipse(base_rect)
+
+        painter.setPen(QPen(HYBRID_TURN_GOLD_BORDER, max(0.6, 1.8 * px_to_map)))
+        painter.drawEllipse(base_rect)
+
+        gleam_pen = QPen(HYBRID_TURN_GLEAM, max(0.5, 1.5 * px_to_map))
+        gleam_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(gleam_pen)
+        painter.drawArc(base_rect, 215 * 16, 110 * 16)
+        painter.restore()
+
+    def _draw_hybrid_active_turn_arrow(
+        self,
+        painter: QPainter,
+        rect_on_map: QRectF,
+        token_id: Optional[str] = None,
+    ) -> None:
+        if self._zoom_level <= 0:
+            return
+        px_to_map = 1.0 / self._zoom_level
+        arrow_w = max(20.0 * px_to_map, min(rect_on_map.width() * 0.72, 34.0 * px_to_map))
+        arrow_h = arrow_w * (34.0 / 40.0)
+        scale = arrow_w / 40.0
+
+        bob = 0.0
+        if (
+            token_id is not None
+            and token_id == self._active_turn_indicator_token_id
+            and self._active_turn_indicator_started_at > 0
+            and self._active_turn_indicator_duration_s > 0
+        ):
+            elapsed = max(0.0, time.monotonic() - self._active_turn_indicator_started_at)
+            phase = (
+                (elapsed / self._active_turn_indicator_duration_s)
+                * (2.0 * math.pi * ACTIVE_TURN_ARROW_BOB_CYCLES)
+            )
+            bob = math.sin(phase) * (3.5 * px_to_map)
+
+        origin_x = rect_on_map.center().x() - (arrow_w / 2.0)
+        origin_y = rect_on_map.top() - (3.0 * px_to_map) - bob - (33.0 * scale)
+
+        def poly(points: list[tuple[float, float]], dy: float = 0.0) -> QPolygonF:
+            return QPolygonF([QPointF(origin_x + (x * scale), origin_y + (y * scale) + dy) for x, y in points])
+
+        crest_pts = [(1, 9), (13, 11), (20, 1), (27, 11), (39, 9), (20, 33)]
+        chevron_pts = [(2, 10), (20, 16), (38, 10), (20, 31)]
+        right_facet_pts = [(20, 17), (20, 30), (36, 12)]
+        left_facet_pts = [(5, 12), (20, 17), (20, 21)]
+        bezel_pts = [(20, 2), (28, 12), (20, 22), (12, 12)]
+        gem_pts = [(20, 5), (25, 12), (20, 18), (15, 12)]
+        gem_hl_pts = [(20, 5), (20, 12), (15, 12)]
+
+        painter.save()
+        # Subtle drop shadow
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(21, 9, 3, 145))
+        painter.drawPolygon(poly(crest_pts, dy=1.6 * px_to_map))
+
+        # Outer dark bronze crest
+        crest_pen = QPen(QColor("#281305"), max(0.6, 2.0 * scale))
+        crest_pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(crest_pen)
+        painter.setBrush(QColor("#814413"))
+        painter.drawPolygon(poly(crest_pts))
+
+        # Bright gold chevron
+        chevron_pen = QPen(QColor("#fff2a8"), max(0.5, 1.0 * scale))
+        chevron_pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(chevron_pen)
+        painter.setBrush(QColor("#efb341"))
+        painter.drawPolygon(poly(chevron_pts))
+
+        # Shaded & highlight facets
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#a85812"))
+        painter.drawPolygon(poly(right_facet_pts))
+        painter.setBrush(QColor("#fff2ab"))
+        painter.drawPolygon(poly(left_facet_pts))
+
+        # Center bezel + ember gem
+        bezel_pen = QPen(QColor("#ffd576"), max(0.5, 1.6 * scale))
+        bezel_pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(bezel_pen)
+        painter.setBrush(QColor("#472309"))
+        painter.drawPolygon(poly(bezel_pts))
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#e45c31"))
+        painter.drawPolygon(poly(gem_pts))
+        painter.setBrush(QColor("#fff6a9"))
+        painter.drawPolygon(poly(gem_hl_pts))
+        painter.restore()
+
+    def _draw_hybrid_selection_brackets(self, painter: QPainter, rect_on_map: QRectF) -> None:
+        if self._zoom_level <= 0:
+            return
+        px_to_map = 1.0 / self._zoom_level
+        pad = 1.5 * px_to_map
+        bracket_rect = rect_on_map.adjusted(-pad, -pad, pad, pad)
+        if bracket_rect.isEmpty():
+            return
+
+        arm_x = min(bracket_rect.width() * 0.35, max(6.0 * px_to_map, bracket_rect.width() * 0.24))
+        arm_y = min(bracket_rect.height() * 0.35, max(6.0 * px_to_map, bracket_rect.height() * 0.24))
+        l, t, r, b = bracket_rect.left(), bracket_rect.top(), bracket_rect.right(), bracket_rect.bottom()
+
+        path = QPainterPath()
+        # Top-left
+        path.moveTo(l, t + arm_y)
+        path.lineTo(l, t)
+        path.lineTo(l + arm_x, t)
+        # Top-right
+        path.moveTo(r - arm_x, t)
+        path.lineTo(r, t)
+        path.lineTo(r, t + arm_y)
+        # Bottom-left
+        path.moveTo(l, b - arm_y)
+        path.lineTo(l, b)
+        path.lineTo(l + arm_x, b)
+        # Bottom-right
+        path.moveTo(r - arm_x, b)
+        path.lineTo(r, b)
+        path.lineTo(r, b - arm_y)
+
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        shadow_pen = QPen(HYBRID_SELECTION_SHADOW, max(1.2, 4.6 * px_to_map))
+        shadow_pen.setCapStyle(Qt.PenCapStyle.SquareCap)
+        shadow_pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(shadow_pen)
+        painter.drawPath(path)
+
+        cyan_pen = QPen(HYBRID_SELECTION_CYAN, max(0.8, 2.6 * px_to_map))
+        cyan_pen.setCapStyle(Qt.PenCapStyle.SquareCap)
+        cyan_pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(cyan_pen)
+        painter.drawPath(path)
+        painter.restore()
+
     # --- UI State Management ---
     def _clear_pending_token_move_drag(self) -> None:
         self._pending_token_move_drag_index = None
@@ -1616,11 +1783,11 @@ class BattleMapWidget(QWidget):
         self._log_panel.setLineWidth(1)
         self._log_panel.setMidLineWidth(0)
 
-        self._log_text_edit = QPlainTextEdit(self._log_panel)
+        self._log_text_edit = _BattleLogText(self._log_panel)
         self._log_text_edit.setObjectName("battleLogText")
         self._log_text_edit.setReadOnly(True)
         self._log_text_edit.setUndoRedoEnabled(False)
-        self._log_text_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self._log_text_edit.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
         self._log_text_edit.setFont(self.log_font)
         self._log_text_edit.setFrameShape(QFrame.Shape.NoFrame)
         self._log_text_edit.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -1636,7 +1803,14 @@ class BattleMapWidget(QWidget):
         handle_row = QHBoxLayout()
         handle_row.setContentsMargins(0, 0, 0, 0)
         handle_row.setSpacing(0)
-        handle_row.addStretch(1)
+        title = QLabel("Battle Log", self._log_panel)
+        title.setFont(heading_font(11))
+        handle_row.addWidget(title, 1)
+        self._log_collapse_button = EnamelButton(icon_name="chevron-down", compact=True)
+        self._log_collapse_button.setFixedSize(28, 23)
+        self._log_collapse_button.clicked.connect(lambda: self.set_log_collapsed(not self._log_collapsed))
+        handle_row.addWidget(self._log_collapse_button)
+        handle_row.addSpacing(4)
         handle_row.addWidget(self._log_resize_handle, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
         panel_layout.addLayout(handle_row)
         panel_layout.addWidget(self._log_text_edit, 1)
@@ -1644,15 +1818,15 @@ class BattleMapWidget(QWidget):
         self._log_panel.setStyleSheet(
             """
             QFrame#battleLogPanel {
-                background-color: rgba(0, 0, 0, 170);
-                border: 1px solid rgba(200, 200, 200, 55);
+                background-color: #30241a;
+                border: 1px solid #ad8952;
                 border-radius: 4px;
             }
-            QPlainTextEdit#battleLogText {
-                background-color: rgba(0, 0, 0, 0);
-                color: rgb(220, 220, 220);
+            #battleLogText {
+                background-color: #e7cda1;
+                color: #21160f;
                 border: none;
-                padding: 0px;
+                padding: 3px;
                 selection-background-color: rgba(70, 120, 180, 180);
             }
             QWidget#battleLogResizeHandle {
@@ -1666,41 +1840,51 @@ class BattleMapWidget(QWidget):
             """
         )
 
-        self._clamp_log_panel_size()
-        self._update_log_panel_geometry()
+        self.set_log_collapsed(False)
         self._refresh_log_text_from_history(scroll_to_end=False)
         self._log_panel.raise_()
+
+    def set_log_collapsed(self, collapsed: bool) -> None:
+        self._log_collapsed = bool(collapsed)
+        self._log_text_edit.setVisible(not collapsed)
+        self._log_resize_handle.setVisible(not collapsed)
+        self._log_collapse_button.icon_name = "chevron-right" if collapsed else "chevron-down"
+        action = "Expand Battle Log" if collapsed else "Collapse Battle Log"
+        self._log_collapse_button.setToolTip(action)
+        self._log_collapse_button.setAccessibleName(action)
+        self._log_collapse_button.update()
+        self._update_log_panel_geometry()
 
     def _clamp_log_panel_size(
         self,
         requested_width: Optional[int] = None,
         requested_height: Optional[int] = None,
     ) -> tuple[int, int]:
-        available_width = max(1, self.width() - (2 * self._log_panel_margin))
-        available_height = max(1, self.height() - (2 * self._log_panel_margin))
+        available_width = max(1, int(self._map_viewport().width()) - (2 * self._log_panel_margin))
+        available_height = max(1, int(self._map_viewport().height()) - (2 * self._log_panel_margin))
 
         min_width = min(LOG_MIN_WIDTH, available_width)
         min_height = min(LOG_MIN_HEIGHT, available_height)
         max_width = max(min_width, available_width)
         max_height = max(min_height, available_height)
 
-        width_value = self._log_panel_width if requested_width is None else int(requested_width)
-        height_value = self._log_panel_height if requested_height is None else int(requested_height)
+        width_value = self._battle_log_preferred_size.width() if requested_width is None else int(requested_width)
+        height_value = self._battle_log_preferred_size.height() if requested_height is None else int(requested_height)
 
         clamped_width = max(min_width, min(max_width, width_value))
         clamped_height = max(min_height, min(max_height, height_value))
 
-        self._log_panel_width = clamped_width
-        self._log_panel_height = clamped_height
         return clamped_width, clamped_height
 
     def _update_log_panel_geometry(self) -> None:
         if not hasattr(self, "_log_panel"):
             return
         width_value, height_value = self._clamp_log_panel_size()
-        x_pos = self._log_panel_margin
+        if self._log_collapsed:
+            height_value = self._log_collapse_button.height() + 10
+        x_pos = int(self._map_viewport().left()) + self._log_panel_margin
         y_pos = self.height() - self._log_panel_margin - height_value
-        min_y = self._log_panel_margin
+        min_y = int(self._map_viewport().top()) + self._log_panel_margin
         if y_pos < min_y:
             y_pos = min_y
         self._log_panel.setGeometry(x_pos, y_pos, width_value, height_value)
@@ -1709,27 +1893,179 @@ class BattleMapWidget(QWidget):
     def _set_log_panel_visible_from_history(self) -> None:
         if not hasattr(self, "_log_panel"):
             return
-        should_show = bool(self.log_messages)
+        should_show = bool(self.log_messages) and not self._docked
         self._log_panel.setVisible(should_show)
         if should_show:
             self._update_log_panel_geometry()
 
+    def _known_log_actor_names(self) -> list[str]:
+        names: set[str] = set()
+        for token_data in self._all_tier_tokens():
+            raw_name = token_data.get("name")
+            if isinstance(raw_name, str) and raw_name.strip():
+                cleaned = self._clean_token_name(raw_name)
+                if cleaned and cleaned != "Token":
+                    names.add(cleaned)
+        for token_data in self.initiative_order:
+            if isinstance(token_data, dict):
+                raw_name = token_data.get("name")
+                if isinstance(raw_name, str) and raw_name.strip():
+                    cleaned = self._clean_token_name(raw_name)
+                    if cleaned and cleaned != "Token":
+                        names.add(cleaned)
+        return sorted(names, key=len, reverse=True)
+
+    def _style_hybrid_log_text(self, text: str) -> str:
+        escaped = html.escape(text, quote=False)
+        actor_names = self._known_log_actor_names()
+        condition_alts = "|".join(re.escape(c) for c in PREDEFINED_CONDITIONS)
+        parts = [
+            r"(?P<damage>\b\d+\s+(?:[A-Za-z]+\s+)?damage\b|[−-]\d+\s*HP\b|\bCRITICAL HIT\b|\bDEAD\b|\bERROR:|\bPlacement failed:)",
+            r"(?P<heal>\+\d+\s*HP\b|\bhealed\b|\bregains?\s+\d+\s*HP\b|\bStabilized\b)",
+            r"(?P<saved>\bSaved\b|\bresisted\b|\bsucceeded\b)",
+            r"(?P<halt>\bcancelled\b|\bhalts\b|\bStopped\b|\bUnresolved\b|\bmissed\b|\bcannot\s+[A-Za-z]+\b)",
+            rf"(?P<condition>Condition (?:Added|Removed|Update):|\b(?:{condition_alts})\b)",
+        ]
+        if actor_names:
+            actor_alts = "|".join(re.escape(html.escape(name, quote=False)) for name in actor_names)
+            parts.append(rf"(?P<actor>(?<!\w)(?:{actor_alts})(?!\w))")
+        pattern = re.compile("|".join(parts))
+
+        def _replace(match: re.Match) -> str:
+            token = match.group(0)
+            kind = match.lastgroup
+            if kind == "damage":
+                return f'<span style="color:#922119;font-weight:600;">{token}</span>'
+            if kind == "heal":
+                return f'<span style="color:#155736;font-weight:600;">{token}</span>'
+            if kind == "saved":
+                return f'<span style="color:#225232;font-weight:600;font-style:italic;">{token}</span>'
+            if kind == "halt":
+                return f'<span style="color:#912717;font-style:italic;">{token}</span>'
+            if kind == "condition":
+                return f'<span style="color:#74391e;font-weight:600;">{token}</span>'
+            if kind == "actor":
+                return f'<span style="color:#2a160c;font-weight:600;">{token}</span>'
+            return token
+
+        return pattern.sub(_replace, escaped)
+
+    def _format_hybrid_log_entry_html(self, entry: str) -> str:
+        match = re.match(r"^(\[\d{2}:\d{2}:\d{2}\])\s*(.*)$", entry, re.DOTALL)
+        if match:
+            ts_text = html.escape(match.group(1), quote=False)
+            body = match.group(2)
+        else:
+            ts_text = ""
+            body = entry
+
+        lines = body.splitlines() or [body]
+        first_line = lines[0]
+        sub_lines = lines[1:]
+        is_round_banner = bool(
+            re.search(
+                r"\bROUND\s+\d+\b|\bCOMBAT BEGINS\b|\bCombat ends\.|\bEnding combat\.|---\s*Round\s+\d+",
+                first_line,
+                re.IGNORECASE,
+            )
+        )
+        heading_family = html.escape(heading_font(12).family(), quote=False)
+        ts_cell = (
+            f'<td align="right" valign="top" style="padding:3px 0 3px 8px;white-space:nowrap;'
+            f'color:#754b2c;font-size:9pt;font-weight:600;">{ts_text}</td>'
+            if ts_text
+            else ""
+        )
+
+        if is_round_banner:
+            banner_text = html.escape(first_line, quote=False)
+            row_html = (
+                f'<table width="100%" cellspacing="0" cellpadding="0" '
+                f'style="margin-top:4px;margin-bottom:2px;border-top:1px solid #b88b58;'
+                f'border-bottom:1px solid #b88b58;">'
+                f'<tr>'
+                f'<td valign="middle" style="padding:3px 4px 3px 0;color:#7a2816;'
+                f'font-family:\'{heading_family}\',serif;font-size:11.5pt;font-weight:600;">'
+                f'{banner_text}</td>'
+                f'{ts_cell}'
+                f'</tr></table>'
+            )
+        else:
+            styled_first = self._style_hybrid_log_text(first_line)
+            border_style = "" if sub_lines else "border-bottom:1px solid #cdb08a;"
+            row_html = (
+                f'<table width="100%" cellspacing="0" cellpadding="0" style="{border_style}">'
+                f'<tr>'
+                f'<td valign="top" style="padding:3px 4px 3px 0;color:#362013;">{styled_first}</td>'
+                f'{ts_cell}'
+                f'</tr></table>'
+            )
+
+        if sub_lines:
+            sub_items = "".join(
+                f'<div style="padding:1px 0;color:#362013;">{self._style_hybrid_log_text(line)}</div>'
+                for line in sub_lines
+            )
+            row_html += (
+                f'<table width="100%" cellspacing="0" cellpadding="0" '
+                f'style="margin-bottom:2px;border-bottom:1px solid #cdb08a;">'
+                f'<tr>'
+                f'<td width="10"></td>'
+                f'<td style="border-left:2px solid #986331;padding:1px 0 3px 8px;color:#362013;">'
+                f'{sub_items}</td>'
+                f'</tr></table>'
+            )
+
+        return row_html
+
+    def _append_log_entry_to_widget(self, entry: str) -> None:
+        doc = self._log_text_edit.document()
+        if self._docked:
+            entry_html = self._format_hybrid_log_entry_html(entry)
+            if doc.isEmpty():
+                self._log_text_edit.setHtml(f'<div style="color:#362013;">{entry_html}</div>')
+            else:
+                cursor = QTextCursor(doc)
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                cursor.insertHtml(entry_html)
+        else:
+            cursor = QTextCursor(doc)
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            if not doc.isEmpty():
+                cursor.insertBlock()
+            cursor.insertText(entry)
+
     def _refresh_log_text_from_history(self, scroll_to_end: bool = False) -> None:
         if not hasattr(self, "_log_text_edit"):
             return
-        text_value = "\n".join(self.log_messages)
-        self._log_text_edit.setPlainText(text_value)
+        if self._docked:
+            self._log_text_edit.document().setDocumentMargin(4)
+            self._log_text_edit.setFont(ui_font(11))
+            if not self.log_messages:
+                self._log_text_edit.clear()
+            else:
+                body_html = "".join(
+                    self._format_hybrid_log_entry_html(entry) for entry in self.log_messages
+                )
+                self._log_text_edit.setHtml(
+                    f'<div style="color:#362013;">{body_html}</div>'
+                )
+        else:
+            self._log_text_edit.document().setDocumentMargin(2)
+            self._log_text_edit.setFont(self.log_font)
+            text_value = "\n".join(self.log_messages)
+            self._log_text_edit.setPlainText(text_value)
         self._set_log_panel_visible_from_history()
         if scroll_to_end and self.log_messages:
             scrollbar = self._log_text_edit.verticalScrollBar()
             scrollbar.setValue(scrollbar.maximum())
 
     def _handle_log_resize_drag(self, start_size: QSize, delta: QPoint) -> None:
-        if not isinstance(start_size, QSize):
+        if self._log_collapsed or not isinstance(start_size, QSize):
             return
         requested_width = start_size.width() + int(delta.x())
         requested_height = start_size.height() - int(delta.y())
-        self._clamp_log_panel_size(requested_width, requested_height)
+        self._battle_log_preferred_size = QSize(*self._clamp_log_panel_size(requested_width, requested_height))
         self._update_log_panel_geometry()
 
     @pyqtSlot(str)
@@ -1756,7 +2092,7 @@ class BattleMapWidget(QWidget):
                     scrollbar = self._log_text_edit.verticalScrollBar()
                     scrollbar.setValue(min(prev_scroll_value, scrollbar.maximum()))
             else:
-                self._log_text_edit.appendPlainText(entry)
+                self._append_log_entry_to_widget(entry)
                 self._set_log_panel_visible_from_history()
                 if was_at_bottom:
                     scrollbar.setValue(scrollbar.maximum())
@@ -1829,7 +2165,7 @@ class BattleMapWidget(QWidget):
             self._emit_camera_state_changed()
             return
 
-        widget_size = self.rect().size()
+        widget_size = self._map_viewport().size()
         map_size = self._map_pixmap.size()
 
         if widget_size.height() <= 0 or map_size.height() <= 0 or widget_size.width() <= 0:
@@ -1877,15 +2213,17 @@ class BattleMapWidget(QWidget):
         self.update()
         self._emit_camera_state_changed()
 
-    def hideEvent(self, event):
-        super().hideEvent(event)
+    def clear_live_encounter(self) -> None:
+        """Clear transient battle state after the encounter has been saved or discarded."""
         self._combat_active = False
+        self._current_turn_index = -1
+        self._current_round = 0
+        self.initiative_order.clear()
         self._selected_token_index = None
-        self.highlighted_movement_squares.clear()
         self._cancel_any_selection()
-        self.animation_timer.stop()
-        self.is_animating_move = False
+        self._abort_current_move_animation()
         self._stop_active_turn_indicator()
+        self.update()
 
     # --- Painting ---
     def paintEvent(self, event: QPaintEvent):
@@ -1893,7 +2231,10 @@ class BattleMapWidget(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        viewport = self._map_viewport()
         painter.save()
+        painter.setClipRect(viewport)
+        painter.translate(viewport.topLeft())
         painter.scale(self._zoom_level, self._zoom_level)
         painter.translate(-self.view_offset.x(), -self.view_offset.y())
 
@@ -1902,12 +2243,15 @@ class BattleMapWidget(QWidget):
         else:
              self._draw_placeholder(painter, "No Map Loaded")
 
+        painter.save()
+        painter.setClipRect(self._map_image_rect(), Qt.ClipOperation.IntersectClip)
         self._draw_difficult_terrain_squares(painter)
+        if self._docked:
+            self._draw_dm_fog_tint(painter)
 
-        if self.show_grid and self._map_pixmap and self.grid_size_px > 0:
+        if self.dm_grid_visible and self._map_pixmap and self.grid_size_px > 0:
             self._draw_grid_qt(painter)
-            if self.show_grid_labels:
-                self._draw_grid_coordinate_labels(painter)
+        painter.restore()
 
         move_preview_footprint = (DEFAULT_TOKEN_FOOTPRINT_WIDTH, DEFAULT_TOKEN_FOOTPRINT_HEIGHT)
         if (
@@ -1919,7 +2263,7 @@ class BattleMapWidget(QWidget):
             self._draw_movement_squares(
                 painter,
                 self.highlighted_movement_squares,
-                MOVEMENT_RANGE_COLOR,
+                QColor(104, 167, 84, 100) if self._docked else MOVEMENT_RANGE_COLOR,
                 footprint_w=move_preview_footprint[0],
                 footprint_h=move_preview_footprint[1],
             )
@@ -1952,12 +2296,28 @@ class BattleMapWidget(QWidget):
                 painter.restore()
 
         if self._map_pixmap:
+            active_turn_token_id = None
+            if (
+                self._combat_active
+                and self.initiative_order
+                and 0 <= self._current_turn_index < len(self.initiative_order)
+            ):
+                active_turn_token_id = self.initiative_order[self._current_turn_index].get("id")
+            docked_selected_rect: Optional[QRectF] = None
+            docked_active_turn_overlay: Optional[tuple[QRectF, Any]] = None
+
             for i, token_data in enumerate(self.tokens_on_map):
                 rect_on_map: Optional[QRectF] = token_data.get('rect_on_map')
+                is_active_turn_token = (
+                    active_turn_token_id is not None
+                    and token_data.get('id') == active_turn_token_id
+                )
 
                 token_drawn = False
                 hidden_from_players = False
                 if rect_on_map:
+                    if self._docked and is_active_turn_token:
+                        self._draw_hybrid_active_turn_base(painter, rect_on_map)
                     hidden_from_players = self._token_hidden_from_players(token_data)
                     if hidden_from_players:
                         painter.save()
@@ -1979,26 +2339,34 @@ class BattleMapWidget(QWidget):
                         )
                         painter.setPen(QPen(ATTACKER_HIGHLIGHT_COLOR, action_outline_width))
                         painter.drawRect(rect_on_map)
-                    
-                    border_width = max(0.5, 2.0 / self._zoom_level if self._zoom_level > 0 else 2.0)
-                    is_active_turn_token = False
-                    if self._combat_active and self.initiative_order and self._current_turn_index >= 0 and self._current_turn_index < len(self.initiative_order):
-                        active_token_in_order = self.initiative_order[self._current_turn_index]
-                        if token_data.get('id') == active_token_in_order.get('id'):
-                            is_active_turn_token = True
-                    
-                    if is_active_turn_token and token_data.get("id") == self._active_turn_indicator_token_id:
-                        self._draw_active_turn_indicator_arrow(painter, rect_on_map)
 
-                    # Selected token outline intentionally hidden; selection state is still tracked
-                    # for interactions, but active-turn arrow + initiative highlight provide visibility.
+                    if self._docked:
+                        if i == self._selected_token_index:
+                            docked_selected_rect = rect_on_map
+                        if is_active_turn_token:
+                            docked_active_turn_overlay = (rect_on_map, token_data.get("id"))
+                    elif is_active_turn_token and token_data.get("id") == self._active_turn_indicator_token_id:
+                        self._draw_active_turn_indicator_arrow(painter, rect_on_map)
 
                 elif rect_on_map:
                      painter.setPen(QPen(TOKEN_LOAD_ERROR_COLOR, 2)); painter.setBrush(TOKEN_LOAD_ERROR_COLOR); painter.drawEllipse(rect_on_map)
 
+            if self._docked:
+                if docked_selected_rect is not None:
+                    self._draw_hybrid_selection_brackets(painter, docked_selected_rect)
+                if docked_active_turn_overlay is not None:
+                    self._draw_hybrid_active_turn_arrow(
+                        painter,
+                        docked_active_turn_overlay[0],
+                        docked_active_turn_overlay[1],
+                    )
+
+        painter.save()
+        painter.setClipRect(self._map_image_rect(), Qt.ClipOperation.IntersectClip)
         self._draw_dm_fog_markers(painter)
         self._draw_fog_drag_preview(painter)
         self._draw_difficult_terrain_drag_preview(painter)
+        painter.restore()
 
         if (
             self.is_selecting_move_target
@@ -2029,12 +2397,15 @@ class BattleMapWidget(QWidget):
 
         painter.restore()
 
-        self._draw_initiative_order(painter)
+        if self.show_grid_coords:
+            self._draw_coordinate_rulers(painter, viewport)
+        if not self._docked:
+            self._draw_initiative_order(painter)
         painter.end()
 
     def _draw_placeholder(self, painter: QPainter, text: str):
          if self._zoom_level <= 0: return
-         widget_rect = self.rect()
+         widget_rect = self._map_viewport()
          map_top_left = self._widget_to_map_pos(widget_rect.topLeft())
          map_bottom_right = self._widget_to_map_pos(widget_rect.bottomRight())
          placeholder_rect = QRectF(map_top_left, map_bottom_right)
@@ -2055,15 +2426,17 @@ class BattleMapWidget(QWidget):
 
     def _draw_grid_qt(self, painter: QPainter):
         if self.grid_size_px <= 0 or self._zoom_level <= 0: return
-        widget_rect = self.rect()
+        widget_rect = self._map_viewport()
         map_top_left = self._widget_to_map_pos(widget_rect.topLeft())
         map_bottom_right = self._widget_to_map_pos(widget_rect.bottomRight())
-        visible_map_rect = QRectF(map_top_left, map_bottom_right)
+        visible_map_rect = QRectF(map_top_left, map_bottom_right).intersected(QRectF(self._map_pixmap.rect()))
+        if visible_map_rect.isEmpty():
+            return
 
-        start_grid_x = int((visible_map_rect.left() - self.grid_offset_x) / self.grid_size_px) - 1
-        end_grid_x = int((visible_map_rect.right() - self.grid_offset_x) / self.grid_size_px) + 1
-        start_grid_y = int((visible_map_rect.top() - self.grid_offset_y) / self.grid_size_px) - 1
-        end_grid_y = int((visible_map_rect.bottom() - self.grid_offset_y) / self.grid_size_px) + 1
+        start_grid_x = math.floor((visible_map_rect.left() - self.grid_offset_x) / self.grid_size_px)
+        end_grid_x = math.ceil((visible_map_rect.right() - self.grid_offset_x) / self.grid_size_px)
+        start_grid_y = math.floor((visible_map_rect.top() - self.grid_offset_y) / self.grid_size_px)
+        end_grid_y = math.ceil((visible_map_rect.bottom() - self.grid_offset_y) / self.grid_size_px)
 
         pen = QPen(GRID_LINE_COLOR, max(0.5, GRID_LINE_WIDTH / self._zoom_level))
         painter.setPen(pen)
@@ -2078,57 +2451,43 @@ class BattleMapWidget(QWidget):
             line = QLineF(visible_map_rect.left(), line_map_y, visible_map_rect.right(), line_map_y)
             painter.drawLine(line)
 
-    def _draw_grid_coordinate_labels(self, painter: QPainter) -> None:
-        if self.grid_size_px <= 0 or self._zoom_level <= 0 or not self._map_pixmap or self._map_pixmap.isNull():
+    def _ruler_spans(self, viewport: QRectF, *, horizontal: bool):
+        if not self._map_pixmap or self.grid_size_px <= 0 or self._zoom_level <= 0:
             return
-        widget_rect = self.rect()
-        map_top_left = self._widget_to_map_pos(widget_rect.topLeft())
-        map_bottom_right = self._widget_to_map_pos(widget_rect.bottomRight())
-        visible_map_rect = QRectF(map_top_left, map_bottom_right)
-        map_bounds = QRectF(0.0, 0.0, float(self._map_pixmap.width()), float(self._map_pixmap.height()))
+        origin = self._map_to_widget_pos(QPointF(self.grid_offset_x, self.grid_offset_y))
+        map_min = self._map_to_widget_pos(QPointF())
+        map_max = self._map_to_widget_pos(QPointF(self._map_pixmap.width(), self._map_pixmap.height()))
+        step = self.grid_size_px * self._zoom_level
+        if horizontal:
+            start, end = max(viewport.left(), map_min.x()), min(viewport.right(), map_max.x())
+            zero = origin.x()
+        else:
+            start, end = max(viewport.top(), map_min.y()), min(viewport.bottom(), map_max.y())
+            zero = origin.y()
+        if start >= end:
+            return
+        for index in range(math.floor((start - zero) / step), math.ceil((end - zero) / step)):
+            left = max(start, zero + index * step)
+            right = min(end, zero + (index + 1) * step)
+            label = self._grid_column_label(index) if horizontal else str(index + 1)
+            yield left, right, label
 
-        start_grid_x = int(math.floor((visible_map_rect.left() - self.grid_offset_x) / self.grid_size_px)) - 1
-        end_grid_x = int(math.ceil((visible_map_rect.right() - self.grid_offset_x) / self.grid_size_px)) + 1
-        start_grid_y = int(math.floor((visible_map_rect.top() - self.grid_offset_y) / self.grid_size_px)) - 1
-        end_grid_y = int(math.ceil((visible_map_rect.bottom() - self.grid_offset_y) / self.grid_size_px)) + 1
-
-        font = painter.font()
-        original_size = font.pointSizeF()
-        screen_font_size = max(8.5, min(self.grid_size_px * self._zoom_level * 0.16, 11.0))
-        font.setPointSizeF(screen_font_size / self._zoom_level)
-        font.setBold(True)
-        painter.setFont(font)
-        metrics = QFontMetrics(font)
-        margin = max(1.5 / self._zoom_level, self.grid_size_px * 0.025)
-        pill_h = max(metrics.height() + (1.0 / self._zoom_level), self.grid_size_px * 0.12)
-
-        for gy in range(start_grid_y, end_grid_y + 1):
-            for gx in range(start_grid_x, end_grid_x + 1):
-                cell_rect = self._grid_to_map_rect((gx, gy))
-                if not cell_rect.intersects(map_bounds):
-                    continue
-                label = f"{gx + 1},{gy + 1}"
-                pill_w = min(
-                    cell_rect.width() - (margin * 2.0),
-                    max(metrics.horizontalAdvance(label) + (4.0 / self._zoom_level), self.grid_size_px * 0.22),
-                )
-                if pill_w <= 0:
-                    continue
-                pill_rect = QRectF(
-                    cell_rect.right() - pill_w - margin,
-                    cell_rect.bottom() - pill_h - margin,
-                    pill_w,
-                    pill_h,
-                )
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(40, 44, 50, 112))
-                painter.drawRoundedRect(pill_rect, 2.0 / self._zoom_level, 2.0 / self._zoom_level)
-                painter.setPen(QColor(244, 247, 251, 188))
-                painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label)
-
-        font.setBold(False)
-        font.setPointSizeF(original_size)
-        painter.setFont(font)
+    def _draw_coordinate_rulers(self, painter: QPainter, viewport: QRectF) -> None:
+        x, y = viewport.left(), viewport.top()
+        painter.fillRect(QRectF(0, 0, self.width(), y), QColor(LEATHER_DEEP))
+        painter.fillRect(QRectF(0, y, x, viewport.height()), QColor(LEATHER_DEEP))
+        painter.setPen(QColor(BRASS_MID))
+        painter.drawLine(QLineF(x, y - 0.5, viewport.right(), y - 0.5))
+        painter.drawLine(QLineF(x - 0.5, y, x - 0.5, viewport.bottom()))
+        painter.setFont(ui_font(9))
+        metrics = painter.fontMetrics()
+        painter.setPen(QColor(INK_ON_DARK))
+        for left, right, label in self._ruler_spans(viewport, horizontal=True):
+            if right - left >= metrics.horizontalAdvance(label) + 2:
+                painter.drawText(QRectF(left, 0, right - left, y), Qt.AlignmentFlag.AlignCenter, label)
+        for top, bottom, label in self._ruler_spans(viewport, horizontal=False):
+            if bottom - top >= metrics.height():
+                painter.drawText(QRectF(0, top, x, bottom - top), Qt.AlignmentFlag.AlignCenter, label)
 
     def _draw_fog_texture_in_rect(
         self,
@@ -2244,6 +2603,12 @@ class BattleMapWidget(QWidget):
                 opacity,
                 use_image_texture=(mode == FOG_MODE_ALL),
             )
+
+    def _draw_dm_fog_tint(self, painter: QPainter) -> None:
+        for cell, fog_entry in self.fog_squares.items():
+            color = QColor(self.normalize_fog_color(fog_entry.get("color")))
+            color.setAlpha(142 if fog_entry.get("mode") == FOG_MODE_ALL else 72)
+            painter.fillRect(self._grid_to_map_rect(cell), color)
 
     def _draw_dm_fog_markers(self, painter: QPainter) -> None:
         if self.grid_size_px <= 0 or not self.fog_squares:
@@ -2691,22 +3056,38 @@ class BattleMapWidget(QWidget):
             })
         return serialized_tokens
 
+    def set_docked(self, docked: bool) -> None:
+        self._docked = bool(docked)
+        self._refresh_log_text_from_history(scroll_to_end=False)
+        self._set_log_panel_visible_from_history()
+        self._refresh_stage_selector()
+        self.update()
+
+    @property
+    def dm_grid_visible(self) -> bool:
+        return self.show_grid if self._dm_grid_override is None else self._dm_grid_override
+
+    def set_dm_grid_visible(self, visible: bool) -> None:
+        self._dm_grid_override = bool(visible)
+        self.update()
+        self.gridDisplayChanged.emit()
+
     def _position_stage_selector(self):
         if not hasattr(self, "_stage_selector"):
             return
-        self._stage_selector.move(12, 12)
+        self._stage_selector.move(self._map_viewport().topLeft().toPoint() + QPoint(12, 12))
         self._stage_selector.raise_()
 
     def _refresh_stage_selector(self):
-        self._stage_selector.blockSignals(True)
-        self._stage_selector.clear()
-        for tier in self._map_tiers:
-            self._stage_selector.addItem(str(tier.get("name") or tier.get("id") or "Stage"), str(tier.get("id") or ""))
-        active_index = max(0, self._stage_selector.findData(self._active_tier_id))
-        self._stage_selector.setCurrentIndex(active_index)
-        self._stage_selector.setVisible(len(self._map_tiers) > 1)
-        self._stage_selector.blockSignals(False)
+        with QSignalBlocker(self._stage_selector):
+            self._stage_selector.clear()
+            for tier in self._map_tiers:
+                self._stage_selector.addItem(str(tier.get("name") or tier.get("id") or "Stage"), str(tier.get("id") or ""))
+            self._stage_selector.setCurrentIndex(self._stage_selector.findData(self._active_tier_id))
+        self._stage_selector.setVisible(not self._docked and len(self._map_tiers) > 1)
         self._position_stage_selector()
+        self.stageChanged.emit()
+        self.gridDisplayChanged.emit()
 
     def _load_tier_into_view(self, tier_id: str):
         tier = next((entry for entry in self._map_tiers if entry.get("id") == tier_id), None)
@@ -2742,6 +3123,9 @@ class BattleMapWidget(QWidget):
             return
         if tier_id == self._active_tier_id:
             return
+        if self.is_animating_move:
+            self._refresh_stage_selector()
+            return
         self._cancel_any_selection()
         self._commit_current_tier_state()
         self._load_tier_into_view(tier_id)
@@ -2757,6 +3141,7 @@ class BattleMapWidget(QWidget):
         self.switch_to_tier(ids[(current_index + delta) % len(ids)])
 
     def load_encounter(self, encounter_data: dict):
+        self.clear_live_encounter()
         enc_name = encounter_data.get('name', 'Default Encounter')
         self.logMessageGenerated.emit(f"The stage is set... Welcome to '{enc_name}'.")
         self._pending_encounter_data = encounter_data.copy() 
@@ -2767,9 +3152,6 @@ class BattleMapWidget(QWidget):
         self._selected_token_index = None
         self._map_pixmap = None 
         self._current_map_path = "" 
-        self._combat_active = False
-        self._current_turn_index = -1
-        self.initiative_order.clear()
         self._current_round = 1
         self._team_count = 0
         self.fog_squares.clear()
@@ -2782,13 +3164,12 @@ class BattleMapWidget(QWidget):
         self._terrain_drag_current_grid = None
         self._terrain_drag_mode = None
         self._terrain_runtime_touched = False
-        self.log_messages.clear() 
+        self._dm_grid_override = None
+        self.set_fog_tool_settings(False)
+        self.set_difficult_terrain_tool_enabled(False)
+        self.log_messages.clear()
+        self.set_log_collapsed(False)
         self._refresh_log_text_from_history(scroll_to_end=False)
-        self.highlighted_movement_squares.clear()
-        self.current_highlighted_path.clear()
-        self._cancel_any_selection() 
-        self.animation_timer.stop() 
-        self.is_animating_move = False
         self._token_pixmap_cache.clear()
         self._token_overlay_pixmap_cache.clear()
         self._scaled_token_pixmap_cache.clear()
@@ -3079,44 +3460,18 @@ class BattleMapWidget(QWidget):
 
     def grab_player_view_snapshot(self) -> QPixmap:
         """
-        Capture a player-facing snapshot cropped to the visible map region.
-        This avoids sending large black margins from the full widget frame.
+        Return an audience-safe snapshot rendered through the dedicated player pipeline.
+        Never calls widget self.grab(), so DM overlays, Battle Log, coordinates, and
+        hidden tokens cannot leak into PlayerViewWindow.
         """
-        full_snapshot = self.grab()
-        if full_snapshot.isNull():
-            return full_snapshot
-        if not self._map_pixmap or self._map_pixmap.isNull() or self._zoom_level <= 0:
-            return full_snapshot
+        target_size = self.size()
+        if target_size.width() <= 1 or target_size.height() <= 1:
+            return QPixmap()
+        return self.render_player_view_pixmap(target_size)
 
-        map_top_left = self._map_to_widget_pos(QPointF(0.0, 0.0))
-        map_width = self._map_pixmap.width() * self._zoom_level
-        map_height = self._map_pixmap.height() * self._zoom_level
-        map_rect_widget = QRectF(map_top_left.x(), map_top_left.y(), map_width, map_height)
-
-        # Only crop when the whole map is currently visible in the widget.
-        # If the map is partially off-screen (zoomed/panned), cropping here would hide content.
-        map_fully_visible = (
-            map_rect_widget.left() >= 0.0
-            and map_rect_widget.top() >= 0.0
-            and map_rect_widget.right() <= float(self.width())
-            and map_rect_widget.bottom() <= float(self.height())
-        )
-        if not map_fully_visible:
-            return full_snapshot
-
-        visible_rect = map_rect_widget.intersected(QRectF(self.rect()))
-        if visible_rect.width() < 8 or visible_rect.height() < 8:
-            return full_snapshot
-
-        crop_rect = QRect(
-            int(max(0.0, visible_rect.left())),
-            int(max(0.0, visible_rect.top())),
-            int(min(float(self.width()) - max(0.0, visible_rect.left()), visible_rect.width())),
-            int(min(float(self.height()) - max(0.0, visible_rect.top()), visible_rect.height())),
-        )
-        if crop_rect.width() < 8 or crop_rect.height() < 8:
-            return full_snapshot
-        return full_snapshot.copy(crop_rect)
+    def render_player_view_pixmap(self, target_size: QSize) -> QPixmap:
+        """Render the entire map as an audience-safe frame."""
+        return self.render_player_cinematic_frame(target_size, preserve_aspect=True)
 
     def fit_view_to_map(self) -> None:
         """Public helper to force map fit using current widget size."""
@@ -3212,78 +3567,37 @@ class BattleMapWidget(QWidget):
         self._draw_fog_squares_for_mode(painter, FOG_MODE_HIDE_TOKEN, 118)
         painter.restore()
 
-        if self.is_selecting_move_target and not self._movement_preview_hidden_from_player():
+        mover_index = self.move_origin_token_index
+        origin = self.move_origin_grid_pos
+        if (
+            self.is_selecting_move_target
+            and mover_index is not None
+            and 0 <= mover_index < len(self.tokens_on_map)
+            and origin is not None
+            and not self._token_concealed_from_players(self.tokens_on_map[mover_index])
+        ):
             painter.save()
             painter.translate(dest_rect.left(), dest_rect.top())
             painter.scale(scale_x, scale_y)
             painter.translate(-visible_left, -visible_top)
-            footprint_w = DEFAULT_TOKEN_FOOTPRINT_WIDTH
-            footprint_h = DEFAULT_TOKEN_FOOTPRINT_HEIGHT
-            if self.move_origin_token_index is not None and 0 <= self.move_origin_token_index < len(self.tokens_on_map):
-                footprint_w, footprint_h = self._get_token_footprint(self.tokens_on_map[self.move_origin_token_index])
-            player_movement_squares = set(self.highlighted_movement_squares)
-            if (
-                self.move_origin_token_index is not None
-                and 0 <= self.move_origin_token_index < len(self.tokens_on_map)
-                and self.move_origin_grid_pos is not None
-            ):
-                moving_token = self.tokens_on_map[self.move_origin_token_index]
-                if self.is_manual_control_enabled(MANUAL_CONTROL_MOVEMENT):
-                    player_movement_squares = self._calculate_all_valid_move_anchors(
-                        self.move_origin_token_index,
-                        ignore_player_hidden_tokens=True,
-                    )
-                else:
-                    player_movement_squares = self._calculate_reachable_squares(
-                        self.move_origin_grid_pos,
-                        int(moving_token.get("speed", 0) or 0),
-                        moving_token_index=self.move_origin_token_index,
-                        ignore_player_hidden_tokens=True,
-                    )
-                player_movement_squares.update(
-                    self._player_hidden_token_blocked_move_anchors(
-                        footprint_w,
-                        footprint_h,
-                        ignore_token_index=self.move_origin_token_index,
-                    )
+            mover = self.tokens_on_map[mover_index]
+            footprint_w, footprint_h = self._get_token_footprint(mover)
+            if self.is_manual_control_enabled(MANUAL_CONTROL_MOVEMENT):
+                reachable = self._calculate_all_valid_move_anchors(mover_index, ignore_player_hidden_tokens=True)
+            else:
+                reachable = self._calculate_reachable_squares(
+                    origin,
+                    int(mover.get("speed", 0) or 0),
+                    moving_token_index=mover_index,
+                    ignore_player_hidden_tokens=True,
                 )
-            visible_movement_squares = self._filter_player_visible_movement_squares(
-                player_movement_squares,
-                footprint_w,
-                footprint_h,
-            )
-            visible_movement_square_set = set(visible_movement_squares)
             self._draw_movement_squares(
-                painter,
-                visible_movement_squares,
-                MOVEMENT_RANGE_COLOR,
-                footprint_w=footprint_w,
-                footprint_h=footprint_h,
+                painter, reachable, MOVEMENT_RANGE_COLOR, footprint_w=footprint_w, footprint_h=footprint_h,
             )
-            visible_highlighted_path: list[tuple[int, int]] = []
-            if (
-                self.hovered_grid_square
-                and self.hovered_grid_square in visible_movement_square_set
-                and self.move_origin_grid_pos in visible_movement_square_set
-            ):
-                visible_highlighted_path = self._find_path(
-                    self.move_origin_grid_pos,
-                    self.hovered_grid_square,
-                    visible_movement_square_set,
-                )
-            elif self.current_highlighted_path:
-                visible_highlighted_path = self._filter_player_visible_movement_squares(
-                    self.current_highlighted_path,
-                    footprint_w,
-                    footprint_h,
-                )
-            if visible_highlighted_path:
+            if self.hovered_grid_square in reachable:
+                path = self._find_path(origin, self.hovered_grid_square, reachable)
                 self._draw_movement_squares(
-                    painter,
-                    visible_highlighted_path,
-                    MOVEMENT_PATH_COLOR,
-                    footprint_w=footprint_w,
-                    footprint_h=footprint_h,
+                    painter, path, MOVEMENT_PATH_COLOR, footprint_w=footprint_w, footprint_h=footprint_h,
                 )
             painter.restore()
 
@@ -3302,7 +3616,11 @@ class BattleMapWidget(QWidget):
             if not self._draw_token_pixmap(painter, token, draw_rect):
                 continue
 
-            if self._combat_active and token.get("id") == self._active_turn_indicator_token_id:
+            if (
+                self._combat_active
+                and token.get("id") == self._active_turn_indicator_token_id
+                and not self._token_overlaps_fog(token, FOG_MODE_ALL)
+            ):
                 painter.save()
                 painter.translate(dest_rect.left(), dest_rect.top())
                 painter.scale(scale_x, scale_y)
@@ -3352,12 +3670,14 @@ class BattleMapWidget(QWidget):
         )
 
     def render_player_stage_frame(self, tier_id: str, target_size: QSize, preserve_aspect: bool = False) -> QPixmap:
-        if not tier_id or tier_id == self._active_tier_id:
+        if not tier_id:
+            return QPixmap()
+        if tier_id == self._active_tier_id:
             return self.render_player_cinematic_frame(target_size, preserve_aspect=preserve_aspect)
         self._commit_current_tier_state()
         tier = next((entry for entry in self._map_tiers if entry.get("id") == tier_id), None)
         if not isinstance(tier, dict):
-            return self.render_player_cinematic_frame(target_size, preserve_aspect=preserve_aspect)
+            return QPixmap()
 
         map_path = str(tier.get("map_path", ""))
         cached_pixmap = self._tier_map_pixmap_cache.get(map_path)
@@ -3373,11 +3693,36 @@ class BattleMapWidget(QWidget):
         old_tokens = self.tokens_on_map
         old_fog = self.fog_squares
         old_terrain = self.difficult_terrain_squares
+        old_show_grid = self.show_grid
+        old_grid_size_px = self.grid_size_px
+        old_grid_offset_x = self.grid_offset_x
+        old_grid_offset_y = self.grid_offset_y
+        old_selecting_move = self.is_selecting_move_target
+        old_highlighted_squares = self.highlighted_movement_squares
+        old_highlighted_path = self.current_highlighted_path
         try:
             self._map_pixmap = cached_pixmap
+            self.show_grid = bool(tier.get("show_grid", old_show_grid))
+            try:
+                tier_grid_size = int(tier.get("grid_size", old_grid_size_px))
+            except (TypeError, ValueError):
+                tier_grid_size = old_grid_size_px
+            self.grid_size_px = max(10, min(500, tier_grid_size))
+            try:
+                self.grid_offset_x = int(tier.get("grid_offset_x", 0))
+            except (TypeError, ValueError):
+                self.grid_offset_x = 0
+            try:
+                self.grid_offset_y = int(tier.get("grid_offset_y", 0))
+            except (TypeError, ValueError):
+                self.grid_offset_y = 0
             self.tokens_on_map = self._materialize_tier_tokens(tier)
             self.fog_squares = self.normalize_fog_squares(tier.get("fog_squares", []))
             self.difficult_terrain_squares = self.normalize_difficult_terrain_squares(tier.get("difficult_terrain_squares", []))
+            # Never bleed active-stage movement previews onto a different locked stage.
+            self.is_selecting_move_target = False
+            self.highlighted_movement_squares = set()
+            self.current_highlighted_path = []
             return self._render_player_battle_frame(
                 target_size,
                 QRectF(0.0, 0.0, float(cached_pixmap.width()), float(cached_pixmap.height())),
@@ -3388,6 +3733,13 @@ class BattleMapWidget(QWidget):
             self.tokens_on_map = old_tokens
             self.fog_squares = old_fog
             self.difficult_terrain_squares = old_terrain
+            self.show_grid = old_show_grid
+            self.grid_size_px = old_grid_size_px
+            self.grid_offset_x = old_grid_offset_x
+            self.grid_offset_y = old_grid_offset_y
+            self.is_selecting_move_target = old_selecting_move
+            self.highlighted_movement_squares = old_highlighted_squares
+            self.current_highlighted_path = old_highlighted_path
 
     def render_player_follow_camera_frame(
         self,
@@ -3402,8 +3754,9 @@ class BattleMapWidget(QWidget):
 
         target_w = int(max(1, target_size.width()))
         target_h = int(max(1, target_size.height()))
-        dm_widget_w = self.width()
-        dm_widget_h = self.height()
+        viewport = self._map_viewport()
+        dm_widget_w = viewport.width()
+        dm_widget_h = viewport.height()
         if target_w <= 1 or target_h <= 1 or dm_widget_w <= 0 or dm_widget_h <= 0:
             return self.render_player_cinematic_frame(
                 target_size,
@@ -3508,6 +3861,7 @@ class BattleMapWidget(QWidget):
         """Restore previously saved in-encounter runtime state."""
         if not isinstance(runtime_state, dict):
             return
+        self._abort_current_move_animation()
         top_level_runtime_tokens = runtime_state.get("tokens", [])
         authored_view_tokens = list(self.tokens_on_map)
 
@@ -3830,6 +4184,12 @@ class BattleMapWidget(QWidget):
             "selected_token_id": selected_token_id if isinstance(selected_token_id, str) else None,
         }
 
+    def get_combat_status(self) -> tuple[bool, int, str]:
+        name = ""
+        if self._combat_active and 0 <= self._current_turn_index < len(self.initiative_order):
+            name = self._clean_token_name(self.initiative_order[self._current_turn_index].get("name", ""))
+        return self._combat_active, self._current_round, name
+
     def get_initiative_snapshot(self) -> dict[str, Any]:
         selected_token_id = None
         if self._selected_token_index is not None and 0 <= self._selected_token_index < len(self.tokens_on_map):
@@ -4039,6 +4399,8 @@ class BattleMapWidget(QWidget):
         return fallback
 
     def move_tokens_to_tier(self, token_ids: list[str], target_tier_id: str, set_reserve: bool = False) -> bool:
+        if self.is_animating_move:
+            return False
         normalized_token_ids: list[str] = []
         seen_token_ids: set[str] = set()
         for token_id in token_ids:
@@ -4052,23 +4414,37 @@ class BattleMapWidget(QWidget):
         if not isinstance(target_tier, dict):
             return False
         self._commit_current_tier_state()
-        tokens_to_move: list[dict[str, Any]] = []
-        token_ids_to_move: set[str] = set()
+        arriving_tokens: list[dict[str, Any]] = []
+        arriving_token_ids: set[str] = set()
+        resident_tokens: list[dict[str, Any]] = []
         for token_id in normalized_token_ids:
-            token, _source_tier_id = self._find_token_by_id_any_tier(token_id)
-            if token:
-                tokens_to_move.append(token)
-                token_ids_to_move.add(token_id)
-        if not tokens_to_move:
+            token, source_tier_id = self._find_token_by_id_any_tier(token_id)
+            if not token:
+                continue
+            if source_tier_id == target_tier_id:
+                resident_tokens.append(token)
+            else:
+                arriving_tokens.append(token)
+                arriving_token_ids.add(token_id)
+        if not arriving_tokens and not resident_tokens:
             return False
-        for tier in self._map_tiers:
-            tier_tokens = tier.get("tokens", [])
-            if isinstance(tier_tokens, list):
-                tier["tokens"] = [
-                    entry
-                    for entry in tier_tokens
-                    if not (isinstance(entry, dict) and entry.get("id") in token_ids_to_move)
-                ]
+        resident_changed = False
+        if set_reserve:
+            for token in resident_tokens:
+                if self.normalize_combat_participation(token.get("combat_participation")) != COMBAT_PARTICIPATION_RESERVE:
+                    token["combat_participation"] = COMBAT_PARTICIPATION_RESERVE
+                    resident_changed = True
+        if not arriving_tokens and not resident_changed:
+            return False
+        if arriving_token_ids:
+            for tier in self._map_tiers:
+                tier_tokens = tier.get("tokens", [])
+                if isinstance(tier_tokens, list):
+                    tier["tokens"] = [
+                        entry
+                        for entry in tier_tokens
+                        if not (isinstance(entry, dict) and entry.get("id") in arriving_token_ids)
+                    ]
         target_tokens = target_tier.setdefault("tokens", [])
         if not isinstance(target_tokens, list):
             target_tokens = []
@@ -4078,14 +4454,24 @@ class BattleMapWidget(QWidget):
             if not isinstance(entry, dict):
                 continue
             try:
-                occupied_positions.add((int(entry.get("grid_x", 0)), int(entry.get("grid_y", 0))))
+                base_x = int(entry.get("grid_x", 0))
+                base_y = int(entry.get("grid_y", 0))
+                fw, fh = self._get_token_footprint(entry)
+                for dx in range(max(1, fw)):
+                    for dy in range(max(1, fh)):
+                        occupied_positions.add((base_x + dx, base_y + dy))
             except (TypeError, ValueError):
                 continue
         target_tier_name = str(target_tier.get("name") or target_tier_id)
-        for token in tokens_to_move:
+        for token in arriving_tokens:
             token["tier_id"] = target_tier_id
             token["tier_name"] = target_tier_name
-            token["grid_x"], token["grid_y"] = self._next_open_tier_grid_position(occupied_positions)
+            new_x, new_y = self._next_open_tier_grid_position(occupied_positions)
+            token["grid_x"], token["grid_y"] = new_x, new_y
+            fw, fh = self._get_token_footprint(token)
+            for dx in range(max(1, fw)):
+                for dy in range(max(1, fh)):
+                    occupied_positions.add((new_x + dx, new_y + dy))
             if set_reserve:
                 token["combat_participation"] = COMBAT_PARTICIPATION_RESERVE
             target_tokens.append(token)
@@ -4094,6 +4480,7 @@ class BattleMapWidget(QWidget):
         moved_index = self._get_map_index_for_token_id(normalized_token_ids[0])
         if moved_index is not None:
             self._selected_token_index = moved_index
+            self._emit_selected_token_changed()
         if self._combat_active:
             self.rebuild_initiative_order(preserve_active_token=True)
         self.tokenDataModified.emit()
@@ -4105,7 +4492,11 @@ class BattleMapWidget(QWidget):
 
     def get_map_tier_options(self) -> list[dict[str, str]]:
         return [
-            {"id": str(tier.get("id") or ""), "name": str(tier.get("name") or tier.get("id") or "Stage")}
+            {
+                "id": str(tier.get("id") or ""),
+                "name": str(tier.get("name") or tier.get("id") or "Stage"),
+                "map_name": os.path.splitext(os.path.basename(tier.get("map_path") or ""))[0],
+            }
             for tier in self._map_tiers
             if str(tier.get("id") or "")
         ]
@@ -4450,6 +4841,12 @@ class BattleMapWidget(QWidget):
             self.update()
         return changed
 
+    def _emit_selected_token_changed(self) -> None:
+        if self._selected_token_index is not None and 0 <= self._selected_token_index < len(self.tokens_on_map):
+            token_id = str(self.tokens_on_map[self._selected_token_index].get("id") or "")
+            if token_id:
+                self.tokenSelectionChanged.emit(token_id)
+
     def select_token_by_id(self, token_id: str) -> bool:
         token_index = self._get_map_index_for_token_id(token_id)
         if token_index is None:
@@ -4460,6 +4857,7 @@ class BattleMapWidget(QWidget):
         if token_index is None:
             return False
         self._selected_token_index = token_index
+        self.tokenSelectionChanged.emit(token_id)
         self.update()
         return True
 
@@ -4473,6 +4871,7 @@ class BattleMapWidget(QWidget):
         if token_index is None:
             return False
         self._selected_token_index = token_index
+        self._emit_selected_token_changed()
         self._handle_edit_profile(token_index)
         return True
 
@@ -4630,6 +5029,8 @@ class BattleMapWidget(QWidget):
                 'death_saves_fail': 0,
             }
 
+        if ensure_token_profile_defaults is not None:
+            return ensure_token_profile_defaults(self.token_profiles_ref, token_path)
         if TokenProfileEditorDialog is None:
             print("Warning: TokenProfileEditorDialog not loaded. Using basic profile logic.")
             if token_path not in self.token_profiles_ref or not isinstance(self.token_profiles_ref.get(token_path), dict):
@@ -4940,7 +5341,7 @@ class BattleMapWidget(QWidget):
 
     # --- Event Handlers (Mouse, Keyboard, Drag/Drop) ---
     def wheelEvent(self, event: QWheelEvent):
-        if not self._map_pixmap:
+        if not self._map_pixmap or not self._map_viewport().contains(event.position()):
             event.ignore()
             return
         delta = event.angleDelta().y()
@@ -4959,7 +5360,7 @@ class BattleMapWidget(QWidget):
         map_pos_before = self._widget_to_map_pos(widget_pos)
         self._zoom_level = new_zoom
         if self._zoom_level > 0:
-             self.view_offset = map_pos_before - (widget_pos / self._zoom_level)
+             self.view_offset = map_pos_before - (widget_pos - self._map_viewport().topLeft()) / self._zoom_level
         else:
              print("Warning: Zoom level reached zero unexpectedly.")
              self.view_offset = map_pos_before 
@@ -4975,7 +5376,7 @@ class BattleMapWidget(QWidget):
             event.ignore()
 
     def dragMoveEvent(self, event: QDragMoveEvent):
-        if event.mimeData().hasFormat(ASSET_PATH_MIME_TYPE):
+        if event.mimeData().hasFormat(ASSET_PATH_MIME_TYPE) and self._map_viewport().contains(event.position()):
             event.acceptProposedAction() 
         else:
             event.ignore()
@@ -5024,15 +5425,15 @@ class BattleMapWidget(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent):
         widget_pos = event.position()
+        if not self._map_viewport().contains(widget_pos):
+            event.accept()
+            return
         map_pos = self._widget_to_map_pos(widget_pos)
         if event.button() != Qt.MouseButton.LeftButton:
             self._clear_pending_token_move_drag()
 
-        if self._fog_add_enabled and not self.is_animating_move:
-            grid_coords = self._map_to_grid_pos(map_pos)
-            if grid_coords is None:
-                event.accept()
-                return
+        grid_coords = self._map_to_grid_pos(map_pos)
+        if self._fog_add_enabled and grid_coords is not None and not self.is_animating_move:
             if event.button() == Qt.MouseButton.LeftButton:
                 self._fog_drag_start_grid = grid_coords
                 self._fog_drag_current_grid = grid_coords
@@ -5050,11 +5451,7 @@ class BattleMapWidget(QWidget):
                 event.accept()
                 return
 
-        if self._terrain_add_enabled and not self.is_animating_move:
-            grid_coords = self._map_to_grid_pos(map_pos)
-            if grid_coords is None:
-                event.accept()
-                return
+        if self._terrain_add_enabled and grid_coords is not None and not self.is_animating_move:
             if event.button() == Qt.MouseButton.LeftButton:
                 self._terrain_drag_start_grid = grid_coords
                 self._terrain_drag_current_grid = grid_coords
@@ -5221,8 +5618,10 @@ class BattleMapWidget(QWidget):
                  new_selection_index = clicked_token_index
                  if self._selected_token_index != new_selection_index:
                      self._selected_token_index = new_selection_index
+                     self.tokenSelectionChanged.emit(str(self.tokens_on_map[new_selection_index].get("id") or ""))
                      print(f"Selected token {new_selection_index}")
                      self.update() 
+                 self.tokenClicked.emit()
                  if self._token_can_drag_move_this_turn(clicked_token_index):
                      self._pending_token_move_drag_index = clicked_token_index
                      self._pending_token_move_drag_start_widget_pos = QPointF(widget_pos)
@@ -5257,8 +5656,7 @@ class BattleMapWidget(QWidget):
                 and (event.buttons() & (Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton))
                 and not self.is_animating_move
             ):
-                map_pos = self._widget_to_map_pos(widget_pos)
-                grid_coords = self._map_to_grid_pos(map_pos)
+                grid_coords = self._widget_to_grid_pos(widget_pos)
                 if grid_coords is not None and grid_coords != self._fog_drag_current_grid:
                     self._fog_drag_current_grid = grid_coords
                     self.update()
@@ -5270,8 +5668,7 @@ class BattleMapWidget(QWidget):
                 and (event.buttons() & (Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton))
                 and not self.is_animating_move
             ):
-                map_pos = self._widget_to_map_pos(widget_pos)
-                grid_coords = self._map_to_grid_pos(map_pos)
+                grid_coords = self._widget_to_grid_pos(widget_pos)
                 if grid_coords is not None and grid_coords != self._terrain_drag_current_grid:
                     self._terrain_drag_current_grid = grid_coords
                     self.update()
@@ -5301,8 +5698,7 @@ class BattleMapWidget(QWidget):
                 event.accept()
                 return
             elif self.is_selecting_move_target and not self.is_animating_move:
-                map_pos = self._widget_to_map_pos(widget_pos)
-                new_hovered_grid_square = self._map_to_grid_pos(map_pos)
+                new_hovered_grid_square = self._widget_to_grid_pos(widget_pos)
                 if new_hovered_grid_square != self.hovered_grid_square:
                     self.hovered_grid_square = new_hovered_grid_square
                     if self.hovered_grid_square and self.hovered_grid_square in self.highlighted_movement_squares:
@@ -5345,9 +5741,7 @@ class BattleMapWidget(QWidget):
             and self._fog_drag_start_grid is not None
             and not self.is_animating_move
         ):
-            widget_pos = event.position()
-            map_pos = self._widget_to_map_pos(widget_pos)
-            end_grid = self._map_to_grid_pos(map_pos) or self._fog_drag_current_grid or self._fog_drag_start_grid
+            end_grid = self._widget_to_grid_pos(event.position()) or self._fog_drag_current_grid or self._fog_drag_start_grid
             if self._fog_drag_mode == "remove":
                 changed = self._remove_fog_rect(self._fog_drag_start_grid, end_grid)
             else:
@@ -5367,9 +5761,7 @@ class BattleMapWidget(QWidget):
             and self._terrain_drag_start_grid is not None
             and not self.is_animating_move
         ):
-            widget_pos = event.position()
-            map_pos = self._widget_to_map_pos(widget_pos)
-            end_grid = self._map_to_grid_pos(map_pos) or self._terrain_drag_current_grid or self._terrain_drag_start_grid
+            end_grid = self._widget_to_grid_pos(event.position()) or self._terrain_drag_current_grid or self._terrain_drag_start_grid
             if self._terrain_drag_mode == "remove":
                 changed = self._remove_difficult_terrain_rect(self._terrain_drag_start_grid, end_grid)
             else:
@@ -5389,10 +5781,8 @@ class BattleMapWidget(QWidget):
             and self.is_selecting_move_target
             and not self.is_animating_move
         ):
-            widget_pos = event.position()
-            map_pos = self._widget_to_map_pos(widget_pos)
             self._drag_move_selection_active = False
-            self._complete_move_selection_to_grid(self._map_to_grid_pos(map_pos))
+            self._complete_move_selection_to_grid(self._widget_to_grid_pos(event.position()))
             event.accept()
             return
         if event.button() == Qt.MouseButton.LeftButton:
@@ -5416,7 +5806,8 @@ class BattleMapWidget(QWidget):
         if self.is_animating_move:
             event.ignore()
             return
-        if self._fog_add_enabled or self._terrain_add_enabled:
+        widget_pos = event.pos()
+        if not self._map_viewport().contains(QPointF(widget_pos)) or self._fog_add_enabled or self._terrain_add_enabled:
             event.accept()
             return
         if self._generated_token_placement_request:
@@ -5434,11 +5825,9 @@ class BattleMapWidget(QWidget):
             event.accept()
             return
 
-        widget_pos = event.pos()
         map_pos = self._widget_to_map_pos(widget_pos)
         clicked_token_index = self._get_token_at_map_pos(map_pos)
-        menu = QMenu(self)
-        self._apply_context_menu_style(menu)
+        menu = StyledMenu(parent=self)
 
         if clicked_token_index is not None: 
             token_data = self.tokens_on_map[clicked_token_index]
@@ -5466,7 +5855,7 @@ class BattleMapWidget(QWidget):
                     and self._has_oa_reaction_available(token_data)
                 )
 
-            info_parts = [f"<b>{name}</b> ({current_status.capitalize()})"]
+            info_parts = [f"{name} • {current_status.capitalize()}"]
             
             # Add active conditions to info string
             if active_conditions_on_token:
@@ -5479,33 +5868,29 @@ class BattleMapWidget(QWidget):
                 info_parts.append("Player View: Hidden")
 
 
-            info_str = ", ".join(info_parts) 
-            info_action = QAction(info_str, self)
-            info_action.setEnabled(False)
-            menu.addAction(info_action)
+            menu.add_header(" • ".join(info_parts))
 
             if (not manual_turns) and self._combat_active and not is_this_tokens_turn and (manual_actions or self._token_can_take_actions(token_data)):
-                not_turn_action = QAction("(Not this token's turn for standard actions)", self)
+                not_turn_action = QAction("(Not this token's turn for standard actions)", menu)
                 not_turn_action.setEnabled(False)
                 menu.addAction(not_turn_action)
             
             menu.addSeparator()
 
             actions_menu = menu.addMenu("Actions")
-            self._apply_context_menu_style(actions_menu)
-            single_target_attack_act = QAction("Single Target Attack...", self)
+            single_target_attack_act = QAction("Single Target Attack...", menu)
             single_target_attack_act.setEnabled(can_perform_combat_actions or token_can_use_off_turn_reaction_attack)
             single_target_attack_act.triggered.connect(
                 partial(self._handle_initiate_generic_action, clicked_token_index, "Single Target Attack")
             )
             actions_menu.addAction(single_target_attack_act)
-            aoe_attack_act = QAction("AOE Attack...", self)
+            aoe_attack_act = QAction("AOE Attack...", menu)
             aoe_attack_act.setEnabled(can_perform_combat_actions)
             aoe_attack_act.triggered.connect(
                 partial(self._handle_initiate_generic_action, clicked_token_index, "AOE Attack")
             )
             actions_menu.addAction(aoe_attack_act)
-            ready_reaction_act = QAction("Ready Action/Reaction", self)
+            ready_reaction_act = QAction("Ready Action/Reaction", menu)
             ready_reaction_act.setCheckable(True)
             ready_reaction_act.setChecked(bool(token_data.get("readied_reaction_armed", False)))
             ready_reaction_act.setEnabled(
@@ -5518,35 +5903,34 @@ class BattleMapWidget(QWidget):
             )
             actions_menu.addAction(ready_reaction_act)
             actions_menu.addSeparator()
-            log_custom_action_act = QAction("Log Custom Action...", self)
+            log_custom_action_act = QAction("Log Custom Action...", menu)
             log_custom_action_act.setEnabled(can_perform_combat_actions)
             log_custom_action_act.triggered.connect(
                 partial(self._handle_initiate_generic_action, clicked_token_index, "Log Custom Action")
             )
             actions_menu.addAction(log_custom_action_act)
 
-            move_act = QAction("Move Token...", self)
+            move_act = QAction("Move Token...", menu)
             move_act.setEnabled(can_perform_movement) 
             move_act.triggered.connect(partial(self._handle_initiate_move, clicked_token_index))
             menu.addAction(move_act)
 
             footprint_w, footprint_h = self._get_token_footprint(token_data)
             if footprint_w != footprint_h:
-                rotate_act = QAction("Rotate Token", self)
+                rotate_act = QAction("Rotate Token", menu)
                 rotate_act.triggered.connect(partial(self._handle_rotate_token, clicked_token_index))
                 menu.addAction(rotate_act)
 
             visibility_menu = menu.addMenu("Player Visibility")
-            self._apply_context_menu_style(visibility_menu)
             token_id = str(token_data.get("id", ""))
             currently_hidden = self._token_hidden_from_players(token_data)
-            visible_to_players_act = QAction("Visible to Players", self)
+            visible_to_players_act = QAction("Visible to Players", menu)
             visible_to_players_act.setCheckable(True)
             visible_to_players_act.setChecked(not currently_hidden)
             visible_to_players_act.triggered.connect(
                 partial(self.set_token_player_visibility, token_id, PLAYER_VISIBILITY_VISIBLE)
             )
-            hidden_from_players_act = QAction("Hidden from Players", self)
+            hidden_from_players_act = QAction("Hidden from Players", menu)
             hidden_from_players_act.setCheckable(True)
             hidden_from_players_act.setChecked(currently_hidden)
             hidden_from_players_act.triggered.connect(
@@ -5556,23 +5940,22 @@ class BattleMapWidget(QWidget):
             visibility_menu.addAction(hidden_from_players_act)
 
             status_menu = menu.addMenu("Set Status")
-            self._apply_context_menu_style(status_menu)
             status_actions_data = [("Alive", "alive"), ("Unconscious", "unconscious"), ("Stable", "stable"), ("Dead", "dead")]
             for status_name, status_key in status_actions_data:
-                action = QAction(status_name, self)
+                action = QAction(status_name, menu)
                 action.setCheckable(True)
                 action.setChecked(current_status == status_key)
                 action.triggered.connect(partial(self._handle_set_token_status, clicked_token_index, status_key))
                 status_menu.addAction(action)
             status_menu.addSeparator()
             if self._token_has_concentration(token_data):
-                end_concentration_act = QAction("End Concentration", self)
+                end_concentration_act = QAction("End Concentration", menu)
                 end_concentration_act.triggered.connect(
                     partial(self._end_concentration, clicked_token_index, "voluntarily ended")
                 )
                 status_menu.addAction(end_concentration_act)
             else:
-                concentration_act = QAction("Concentration...", self)
+                concentration_act = QAction("Concentration...", menu)
                 concentration_act.setEnabled(
                     (manual_actions or (
                         self._combat_active
@@ -5585,22 +5968,21 @@ class BattleMapWidget(QWidget):
 
             incapacitated_active = self._token_is_incapacitated_condition(token_data)
             incapacitated_label = "Clear Incapacitated" if incapacitated_active else "Incapacitated"
-            incapacitated_act = QAction(incapacitated_label, self)
+            incapacitated_act = QAction(incapacitated_label, menu)
             incapacitated_act.triggered.connect(
                 partial(self._toggle_incapacitated_condition_from_status_menu, clicked_token_index)
             )
             status_menu.addAction(incapacitated_act)
 
             participation_menu = menu.addMenu("Combat Participation")
-            self._apply_context_menu_style(participation_menu)
             current_participation = self.normalize_combat_participation(token_data.get("combat_participation"))
-            active_participation_act = QAction("Active", self)
+            active_participation_act = QAction("Active", menu)
             active_participation_act.setCheckable(True)
             active_participation_act.setChecked(current_participation == COMBAT_PARTICIPATION_ACTIVE)
             active_participation_act.triggered.connect(
                 partial(self.set_token_combat_participation, str(token_data.get("id", "")), COMBAT_PARTICIPATION_ACTIVE)
             )
-            reserve_participation_act = QAction("Reserve", self)
+            reserve_participation_act = QAction("Reserve", menu)
             reserve_participation_act.setCheckable(True)
             reserve_participation_act.setChecked(current_participation == COMBAT_PARTICIPATION_RESERVE)
             reserve_participation_act.triggered.connect(
@@ -5611,23 +5993,21 @@ class BattleMapWidget(QWidget):
 
             if current_status == "unconscious":
                 ds_menu = menu.addMenu("Death Saves")
-                self._apply_context_menu_style(ds_menu)
-                ds_success_act = QAction("Add Success", self)
+                ds_success_act = QAction("Add Success", menu)
                 ds_success_act.triggered.connect(partial(self._handle_death_save, clicked_token_index, True))
                 ds_menu.addAction(ds_success_act)
-                ds_fail_act = QAction("Add Failure", self)
+                ds_fail_act = QAction("Add Failure", menu)
                 ds_fail_act.triggered.connect(partial(self._handle_death_save, clicked_token_index, False))
                 ds_menu.addAction(ds_fail_act)
             
 # --- Phase 4: "Manage Conditions" submenu (Using functools.partial) ---
             manage_conditions_menu = menu.addMenu("Manage Conditions...")
-            self._apply_context_menu_style(manage_conditions_menu)
             sorted_predefined_conditions = sorted(list(PREDEFINED_CONDITIONS))
             
             print(f"DEBUG contextMenuEvent: Building 'Manage Conditions' for token index {clicked_token_index}")
 
             for condition_name_from_loop_var in sorted_predefined_conditions:
-                cond_action = QAction(condition_name_from_loop_var, self, checkable=True)
+                cond_action = QAction(condition_name_from_loop_var, manage_conditions_menu, checkable=True)
                 cond_action.setChecked(condition_name_from_loop_var in active_conditions_on_token)
                 
                 # Using functools.partial to connect to the class method
@@ -5642,74 +6022,64 @@ class BattleMapWidget(QWidget):
                 manage_conditions_menu.addAction(cond_action)
             # --- End Phase 4 submenu ---
 
-            notes_act = QAction("Notes...", self)
+            notes_act = QAction("Notes...", menu)
             notes_act.triggered.connect(partial(self._handle_edit_token_notes, clicked_token_index))
             menu.addAction(notes_act)
 
-            rm_act = QAction("Remove Token", self)
+            rm_act = QAction("Remove Token", menu)
             rm_act.triggered.connect(partial(self._handle_remove_token, clicked_token_index))
             menu.addAction(rm_act)
 
         else: # Background context menu
-            start_combat_act = QAction("Start Combat", self) 
+            start_combat_act = QAction("Start Combat", menu)
             start_combat_act.triggered.connect(self._request_start_combat) 
             start_combat_act.setEnabled(not self._combat_active and len(self.tokens_on_map) > 0)
             menu.addAction(start_combat_act)
-            end_combat_act = QAction("End Combat", self) 
+            end_combat_act = QAction("End Combat", menu)
             end_combat_act.triggered.connect(self._request_end_combat) 
             end_combat_act.setEnabled(self._combat_active)
             menu.addAction(end_combat_act)
-            next_turn_bg_act = QAction("Next Turn (N)", self)
+            next_turn_bg_act = QAction("Next Turn (N)", menu)
             next_turn_bg_act.triggered.connect(self.advance_turn)
             next_turn_bg_act.setEnabled(self._combat_active)
             menu.addAction(next_turn_bg_act)
             menu.addSeparator() 
-            end_encounter_act = QAction("End Encounter (Esc)", self)
-            end_encounter_act.triggered.connect(self.encounterEnded.emit)
+            end_encounter_act = QAction("End Encounter (Esc)", menu)
+            end_encounter_act.triggered.connect(self.request_escape)
             menu.addAction(end_encounter_act)
-            fit_view_act = QAction("Fit View", self)
+            fit_view_act = QAction("Fit View", menu)
             fit_view_act.triggered.connect(self._zoom_to_fit_height)
             menu.addAction(fit_view_act)
-            grid_labels_act = QAction("Show Grid Coordinates", self)
+            grid_labels_act = QAction("Show Grid Coordinates", menu)
             grid_labels_act.setCheckable(True)
             grid_labels_act.setChecked(bool(self.show_grid_labels))
             grid_labels_act.triggered.connect(self._set_grid_coordinate_labels_visible)
             menu.addAction(grid_labels_act)
 
-        menu.exec(event.globalPos())
+        try:
+            menu.exec(event.globalPos())
+        finally:
+            menu.deleteLater()
 
-    def _apply_context_menu_style(self, menu: QMenu) -> None:
-        if not isinstance(menu, QMenu):
-            return
-        menu.setStyleSheet(
-            "QMenu {"
-            "background-color: #101010;"
-            "color: #f2f2f2;"
-            "border: 1px solid #323232;"
-            "}"
-            "QMenu::item {"
-            "color: #f2f2f2;"
-            "padding: 6px 26px 6px 10px;"
-            "background-color: transparent;"
-            "}"
-            "QMenu::item:selected {"
-            "background-color: #2b4f7d;"
-            "color: #ffffff;"
-            "}"
-            "QMenu::item:disabled {"
-            "color: #7a7a7a;"
-            "background-color: transparent;"
-            "}"
-            "QMenu::separator {"
-            "height: 1px;"
-            "margin: 4px 8px;"
-            "background: #2f2f2f;"
-            "}"
-        )
+    @property
+    def show_grid_coords(self) -> bool:
+        return self.show_grid_labels
+
+    @show_grid_coords.setter
+    def show_grid_coords(self, checked: bool) -> None:
+        self._set_grid_coordinate_labels_visible(checked)
 
     def _set_grid_coordinate_labels_visible(self, checked: bool) -> None:
+        if self.show_grid_labels == bool(checked):
+            return
+        old_center = self._widget_to_map_pos(self._map_viewport().center())
         self.show_grid_labels = bool(checked)
+        if self._zoom_level > 0:
+            self.view_offset += old_center - self._widget_to_map_pos(self._map_viewport().center())
+        self._position_stage_selector()
+        self._update_log_panel_geometry()
         self.update()
+        self.gridCoordinatesChanged.emit(self.show_grid_labels)
 
     # --- Phase 4: New Method _handle_toggle_condition ---
     
@@ -5969,6 +6339,7 @@ class BattleMapWidget(QWidget):
                         return
                 active_token_id = current_token_in_order.get("id")
                 if isinstance(active_token_id, str):
+                    self.tokenSelectionChanged.emit(active_token_id)
                     self._start_active_turn_indicator(active_token_id)
                     if not self.is_manual_control_enabled(MANUAL_CONTROL_AUTOMATIONS):
                         self._tick_condition_durations_for_turn_phase(active_token_id, "start")
@@ -5984,42 +6355,46 @@ class BattleMapWidget(QWidget):
         self.logMessageGenerated.emit("No active tokens left in combat. Ending combat.")
         self._request_end_combat()
 
-    def keyPressEvent(self, event: QKeyEvent):
-        key = event.key()
+    def request_escape(self) -> bool:
+        if self._generated_token_placement_request:
+            self._generated_token_placement_request = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.logMessageGenerated.emit("Generated token placement cancelled.")
+            self.generatedTokenPlacementCancelled.emit()
+            self.update()
+        elif self.is_selecting_action_target:
+            self._cancel_action_selection(triggered_by_user_cancel=True)
+        elif self.is_selecting_aoe_origin:
+            self._cancel_aoe_origin_selection(triggered_by_user_cancel=True)
+        elif self.is_selecting_move_target:
+            self._cancel_move_selection()
+        elif not self.is_animating_move:
+            self.encounterEnded.emit()
+        else:
+            return False
+        return True
+
+    def handle_battle_key(self, key: Qt.Key | int) -> bool:
         if key == Qt.Key.Key_Escape:
-            if self._generated_token_placement_request:
-                self._generated_token_placement_request = None
-                self.setCursor(Qt.CursorShape.OpenHandCursor)
-                self.logMessageGenerated.emit("Generated token placement cancelled.")
-                self.generatedTokenPlacementCancelled.emit()
-                self.update()
-                event.accept()
-            elif self.is_selecting_action_target:
-                self._cancel_action_selection(triggered_by_user_cancel=True)
-                event.accept()
-            elif self.is_selecting_aoe_origin:
-                self._cancel_aoe_origin_selection(triggered_by_user_cancel=True)
-                event.accept()
-            elif self.is_selecting_move_target:
-                self._cancel_move_selection()
-                event.accept()
-            elif not self.is_animating_move:
-                print("Escape pressed: Ending encounter.")
-                self.encounterEnded.emit() 
-                event.accept()
-            else: event.ignore()
-        elif key == Qt.Key.Key_BracketLeft and not self._is_in_any_selection_mode() and not self.is_animating_move:
+            return self.request_escape()
+        if self._is_in_any_selection_mode() or self.is_animating_move:
+            return False
+        if key == Qt.Key.Key_BracketLeft:
             self.switch_relative_tier(-1)
-            event.accept()
-        elif key == Qt.Key.Key_BracketRight and not self._is_in_any_selection_mode() and not self.is_animating_move:
+        elif key == Qt.Key.Key_BracketRight:
             self.switch_relative_tier(1)
-            event.accept()
-        elif key == Qt.Key.Key_N and not self._is_in_any_selection_mode() and not self.is_animating_move and not self._generated_token_placement_request:
+        elif key == Qt.Key.Key_N and not self._generated_token_placement_request:
             self.advance_turn()
-            event.accept()
-        else: event.ignore()
+        else:
+            return False
+        return True
+
+    def keyPressEvent(self, event: QKeyEvent):
+        event.setAccepted(self.handle_battle_key(event.key()))
 
     def _get_token_at_map_pos(self, map_pos: QPointF) -> Optional[int]:
+        if self._map_to_grid_pos(map_pos) is None:
+            return None
         for i in range(len(self.tokens_on_map) - 1, -1, -1):
             rect_on_map = self.tokens_on_map[i].get('rect_on_map')
             if rect_on_map and rect_on_map.contains(map_pos):
@@ -6420,17 +6795,19 @@ class BattleMapWidget(QWidget):
         token_data['grid_x'] = target_grid_x
         token_data['grid_y'] = target_grid_y
         self._rebuild_token_rect_from_grid(token_data)
+        self.tokenDataModified.emit()
         self.update()
         return True
 
     def _abort_current_move_animation(self, reason: Optional[str] = None) -> None:
         self.animation_timer.stop()
-        if reason:
-            self.logMessageGenerated.emit(reason)
         self.is_animating_move = False
-        self.animation_token_index = None
+        self.animation_token_id = None
+        self.animation_stage_id = None
         self.animation_path = []
         self.animation_step_index = 0
+        if reason:
+            self.logMessageGenerated.emit(reason)
 
     @pyqtSlot(int, str)
     def _handle_initiate_generic_action(self, actor_index: int, action_category: str):
@@ -6491,6 +6868,7 @@ class BattleMapWidget(QWidget):
             return
         self._cancel_any_selection()
         self._selected_token_index = actor_index
+        self._emit_selected_token_changed()
         self.is_selecting_action_target = True
         self.acting_token_index = actor_index
         self.current_action_category = action_category
@@ -6513,6 +6891,7 @@ class BattleMapWidget(QWidget):
         actor_name = self._clean_token_name(self.tokens_on_map[actor_index].get("name", "Token"))
         self._cancel_any_selection()
         self._selected_token_index = actor_index
+        self._emit_selected_token_changed()
         self.is_selecting_aoe_origin = True
         self.aoe_origin_actor_index = actor_index
         self.acting_token_index = actor_index
@@ -6571,7 +6950,11 @@ class BattleMapWidget(QWidget):
         self.pending_aoe_origin_grid = origin_grid
         candidates = self._build_aoe_target_candidates(actor_index, origin_grid)
         dialog = AoeHitSelectionDialog(actor_name, origin_grid, candidates, parent=self)
-        dialog_result = dialog.exec()
+        try:
+            dialog_result = dialog.exec()
+            selected_token_ids = dialog.get_selected_token_ids() if dialog_result == QDialog.DialogCode.Accepted else []
+        finally:
+            dialog.deleteLater()
 
         if dialog_result != QDialog.DialogCode.Accepted:
             self.logMessageGenerated.emit(f"{actor_name}'s AOE target selection was cancelled.")
@@ -6581,7 +6964,6 @@ class BattleMapWidget(QWidget):
             self.update()
             return
 
-        selected_token_ids = dialog.get_selected_token_ids()
         if not selected_token_ids:
             self.logMessageGenerated.emit(f"{actor_name}'s AOE Attack resolved no targets (none selected).")
             self.pending_aoe_origin_grid = None
@@ -6718,10 +7100,13 @@ class BattleMapWidget(QWidget):
             default_resolution_mode=default_resolution_mode,
             sequence_context_text=sequence_context_text,
         )
-        dialog_result = dialog.exec()
+        try:
+            dialog_result = dialog.exec()
+            resolution_data = dialog.get_resolution_data() if dialog_result == QDialog.DialogCode.Accepted else None
+        finally:
+            dialog.deleteLater()
         self._cancel_action_selection(triggered_by_user_cancel=False)
-        if dialog_result == QDialog.DialogCode.Accepted:
-            resolution_data = dialog.get_resolution_data()
+        if dialog_result == QDialog.DialogCode.Accepted and resolution_data is not None:
             print(f"ActionResolutionDialog accepted. Data: {resolution_data}")
             specific_action = resolution_data.get('specific_action_name')
             outcome = resolution_data.get('outcome')
@@ -7142,10 +7527,12 @@ class BattleMapWidget(QWidget):
             current_skin_path=self._normalize_optional_path(token_data.get("skin_path")),
             parent=self,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-
-        selected_skin_path = dialog.get_selected_skin_path()
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            selected_skin_path = dialog.get_selected_skin_path()
+        finally:
+            dialog.deleteLater()
         base_path = self._normalize_optional_path(token_data.get("path"))
         normalized_skin_path = selected_skin_path if selected_skin_path and selected_skin_path != base_path else None
         if self._normalize_optional_path(token_data.get("skin_path")) == normalized_skin_path:
@@ -7222,10 +7609,8 @@ class BattleMapWidget(QWidget):
             self._generated_token_placement_request = None
             self.setCursor(Qt.CursorShape.OpenHandCursor)
 
-        if self.is_animating_move and self.animation_token_index in matching_indexes:
-            self.is_animating_move = False
-            self.animation_token_index = None
-            self.animation_path = []
+        if self.is_animating_move and self._animation_mover_index() in matching_indexes:
+            self._abort_current_move_animation()
 
         for token_index in reversed(matching_indexes):
             removed_token_data = self.tokens_on_map.pop(token_index)
@@ -7309,11 +7694,18 @@ class BattleMapWidget(QWidget):
         self._get_or_create_token_profile(token_path) 
         print(f"\n--- Editing Profile for Token '{token_name}' ({os.path.basename(token_path)}) ---")
         dialog = TokenProfileEditorDialog(self.token_profiles_ref, token_path, self)
-        result = dialog.exec() 
-        if result == QDialog.DialogCode.Accepted: 
-            log_msg = f"DM Note: Profile base stats updated for {token_name} type."
-            self.logMessageGenerated.emit(log_msg); print(f"--- Profile Editor Accepted for: {token_name} ---")
+        try:
+            result = dialog.exec()
+            hp_reset = bool(getattr(dialog, "persistent_hp_reset_applied", False))
+        finally:
+            dialog.deleteLater()
+        if result == QDialog.DialogCode.Accepted or hp_reset:
+            if result == QDialog.DialogCode.Accepted:
+                log_msg = f"DM Note: Profile base stats updated for {token_name} type."
+                self.logMessageGenerated.emit(log_msg); print(f"--- Profile Editor Accepted for: {token_name} ---")
             profile_data_was_changed = self.sync_tokens_from_profiles(token_path_filter=token_path)
+            if hp_reset or profile_data_was_changed:
+                self.tokenDataModified.emit()
             if profile_data_was_changed:
                 print(f" > Applied updated profile stats to all map instances using '{token_name}'.")
             else:
@@ -7332,7 +7724,9 @@ class BattleMapWidget(QWidget):
             return
         speed = token_data.get('speed', 0)
         if (not self.is_manual_control_enabled(MANUAL_CONTROL_MOVEMENT)) and speed <= 0: self.logMessageGenerated.emit(f"'{name}' cannot move (Speed: 0)."); return
-        if self._selected_token_index != token_index: self._selected_token_index = token_index
+        if self._selected_token_index != token_index:
+            self._selected_token_index = token_index
+        self._emit_selected_token_changed()
         self.is_selecting_move_target = True
         self.move_origin_token_index = token_index
         self.move_origin_grid_pos = (token_data['grid_x'], token_data['grid_y'])
@@ -7495,40 +7889,41 @@ class BattleMapWidget(QWidget):
         return path
 
     def _start_move_animation(self, token_index: int, path: list[tuple[int, int]]):
-        if not (0 <= token_index < len(self.tokens_on_map)): return
-        current_grid = (self.tokens_on_map[token_index].get('grid_x', -99), self.tokens_on_map[token_index].get('grid_y', -99))
-        token_data = self.tokens_on_map[token_index]; name = token_data.get('name', 'Token')
-        if not path or len(path) <= 1:
-            if path and path[0] != current_grid: 
-                 target_grid = path[0]; log_msg = f"'{name}' instantly moves to {target_grid}."
-                 print(log_msg); self.logMessageGenerated.emit(log_msg); token_data['grid_x'] = target_grid[0]; token_data['grid_y'] = target_grid[1]
-                 self._rebuild_token_rect_from_grid(token_data)
-                 self.update() 
-            elif not path: print("Move cancelled: No path found.") 
+        if self.is_animating_move or not path or not (0 <= token_index < len(self.tokens_on_map)):
             return
-        if self.is_animating_move: print("Animation already in progress, ignoring new request."); return
-        print(f"Starting animation for token {token_index} along path: {path}")
-        self.is_animating_move = True; self.animation_token_index = token_index; self.animation_path = path[1:]
-        self.animation_step_index = 0; self.animation_timer.start(ANIMATION_STEP_INTERVAL_MS)
+        token = self.tokens_on_map[token_index]
+        token_id = token.get("id")
+        if not token_id:
+            return
+        if len(path) == 1:
+            if path[0] != self._get_token_anchor_grid(token):
+                self._apply_animation_step_to_grid(token_index, path[0])
+                self.logMessageGenerated.emit(f"'{token.get('name', 'Token')}' instantly moves to {path[0]}.")
+            return
+
+        self.is_animating_move = True
+        self.animation_token_id = token_id
+        self.animation_stage_id = self._active_tier_id
+        self.animation_path = path[1:]
+        self.animation_step_index = 0
+        self.animation_timer.start(ANIMATION_STEP_INTERVAL_MS)
+
+    def _animation_mover_index(self) -> Optional[int]:
+        if not self.is_animating_move or self.animation_stage_id != self._active_tier_id:
+            return None
+        return self._get_map_index_for_token_id(self.animation_token_id)
 
     @pyqtSlot()
     def _animate_move_step(self):
-        if not self.is_animating_move or self.animation_token_index is None or \
-           not (0 <= self.animation_token_index < len(self.tokens_on_map)) or \
-           self.animation_step_index >= len(self.animation_path):
-            self.animation_timer.stop(); was_animating = self.is_animating_move; self.is_animating_move = False
-            if was_animating and self.animation_token_index is not None and \
-               0 <= self.animation_token_index < len(self.tokens_on_map):
-                token_data = self.tokens_on_map[self.animation_token_index]; name = token_data.get('name', 'Token')
-                final_pos = (token_data['grid_x'], token_data['grid_y']); log_msg = f"'{name}' arrives at {final_pos}."
-                print(f"Anim finished: Token {self.animation_token_index} at {final_pos}"); self.logMessageGenerated.emit(log_msg)
-            else: print("Animation finished or stopped due to invalid state.")
-            self.animation_token_index = None; return 
         self.animation_timer.stop()
-
-        mover_index = self.animation_token_index
-        if not (0 <= mover_index < len(self.tokens_on_map)):
+        mover_index = self._animation_mover_index()
+        if mover_index is None:
             self._abort_current_move_animation()
+            return
+        if self.animation_step_index >= len(self.animation_path):
+            token = self.tokens_on_map[mover_index]
+            final_pos = self._get_token_anchor_grid(token)
+            self._abort_current_move_animation(f"'{token.get('name', 'Token')}' arrives at {final_pos}.")
             return
 
         mover_token = self.tokens_on_map[mover_index]
@@ -7544,14 +7939,15 @@ class BattleMapWidget(QWidget):
             if attacker_indices:
                 ordered_attackers = self._sort_oa_attackers_in_prompt_order(attacker_indices)
                 oa_result = self._process_opportunity_attacks_for_step(mover_index, ordered_attackers)
+                mover_index = self._animation_mover_index()
                 if not bool(oa_result.get("continue_movement", False)):
-                    if not bool(oa_result.get("mover_invalid", False)) and 0 <= mover_index < len(self.tokens_on_map):
+                    if not bool(oa_result.get("mover_invalid", False)) and mover_index is not None:
                         mover_name = self._clean_token_name(self.tokens_on_map[mover_index].get("name", "Token"))
                         self._abort_current_move_animation(f"Movement interrupted: {mover_name} can no longer continue.")
                     else:
                         self._abort_current_move_animation("Movement interrupted.")
                     return
-                if not (0 <= mover_index < len(self.tokens_on_map)):
+                if mover_index is None:
                     self._abort_current_move_animation("Movement interrupted.")
                     return
                 mover_token = self.tokens_on_map[mover_index]

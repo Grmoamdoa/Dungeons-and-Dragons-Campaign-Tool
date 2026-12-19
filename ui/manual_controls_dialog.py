@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from typing import Optional
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QCheckBox, QDialog, QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import (
+    QDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QVBoxLayout,
+)
 
-from .dialog_theme import apply_readable_dialog_theme
+from .theme import (
+    BrassCheckBox,
+    BrassToggleSwitch,
+    EnamelButton,
+    LeatherFrame,
+    RivetedPlateCard,
+    ScopeBadge,
+    apply_v13_theme,
+)
+from .theme import tokens as theme_tokens
 from .window_geometry import install_dialog_geometry_persistence
 
 
@@ -56,58 +72,96 @@ class ManualControlsDialog(QDialog):
         full_manual_enabled: bool,
         on_feature_toggled: Callable[[str, bool], None],
         parent=None,
+        *,
+        on_full_manual_toggled: Optional[Callable[[bool], None]] = None,
     ) -> None:
         super().__init__(parent)
         self._on_feature_toggled = on_feature_toggled
-        self._feature_checkboxes: dict[str, QCheckBox] = {}
+        self._on_full_manual_toggled = on_full_manual_toggled
+        self._feature_checkboxes: dict[str, BrassCheckBox] = {}
         self._full_manual_enabled = False
         self._updating_controls = False
 
         self.setWindowTitle("Manual Controls")
         self.setModal(False)
         self.setWindowFlag(Qt.WindowType.Tool, True)
-        self.resize(520, 390)
+        self.setMinimumSize(480, 340)
+        self.resize(560, 390)
         install_dialog_geometry_persistence(self, "manual_controls")
-        apply_readable_dialog_theme(self)
 
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setSpacing(0)
+
+        shell = LeatherFrame(self)
+        outer.addWidget(shell)
+
+        layout = QVBoxLayout(shell)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
 
-        intro = QLabel(
-            "Choose the rules you want to handle manually during this encounter. "
-            "Changes take effect immediately and are saved with the encounter."
-        )
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
+        header_row = QHBoxLayout()
+        header_row.setSpacing(10)
+        self._scope_badge = ScopeBadge("Immediate · This Encounter", shell, kind="encounter")
+        header_row.addWidget(self._scope_badge)
+        header_row.addStretch(1)
 
-        self._status_label = QLabel()
+        self._full_manual_switch: Optional[BrassToggleSwitch] = None
+        if self._on_full_manual_toggled is not None:
+            self._full_manual_switch = BrassToggleSwitch("Full Manual", shell, checked=False, surface="dark")
+            self._full_manual_switch.setToolTip(
+                "Override all five manual rule groups at once while preserving individual preferences."
+            )
+            self._full_manual_switch.toggled.connect(self._handle_full_manual_toggled)
+            header_row.addWidget(self._full_manual_switch)
+        layout.addLayout(header_row)
+
+        self._status_label = QLabel(shell)
         self._status_label.setWordWrap(True)
-        self._status_label.setStyleSheet(
-            "QLabel { background-color: #e8f1fb; border: 1px solid #92b6dc; "
-            "border-radius: 6px; padding: 7px 9px; color: #173b61; font-weight: 600; }"
-        )
+        self._status_label.setFont(theme_tokens.ui_font(12))
         layout.addWidget(self._status_label)
 
-        controls_group = QGroupBox("Manual rule controls")
-        controls_layout = QVBoxLayout(controls_group)
-        controls_layout.setSpacing(7)
-        for feature_id, label, description in MANUAL_CONTROL_FEATURES:
-            checkbox = QCheckBox(label, controls_group)
+        card = RivetedPlateCard(title="Manual Rule Controls", parent=shell)
+        card.content_layout.setContentsMargins(20, 16, 26, 24)
+        intro = QLabel(
+            "Choose which combat rules to handle manually during this encounter. "
+            "Changes apply immediately and save with the encounter.",
+            card,
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"QLabel {{ color: {theme_tokens.INK_MUTED_DARK}; background: transparent; }}")
+        card.content_layout.addWidget(intro)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(8)
+        for index, (feature_id, label, description) in enumerate(MANUAL_CONTROL_FEATURES):
+            checkbox = BrassCheckBox(label, card, surface="dark")
             checkbox.setToolTip(description)
+            checkbox.setAccessibleDescription(description)
             checkbox.toggled.connect(
                 lambda checked, control_id=feature_id: self._handle_feature_toggled(control_id, checked)
             )
-            controls_layout.addWidget(checkbox)
+            row = index // 2
+            col = index % 2
+            grid.addWidget(checkbox, row, col)
             self._feature_checkboxes[feature_id] = checkbox
-        layout.addWidget(controls_group)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        card.content_layout.addLayout(grid)
+        card.content_layout.addStretch(1)
+        layout.addWidget(card, 1)
 
         button_row = QHBoxLayout()
         button_row.addStretch(1)
-        close_button = QPushButton("Close", self)
-        close_button.clicked.connect(self.close)
-        button_row.addWidget(close_button)
+        self._close_button = EnamelButton("Close", shell, variant="secondary")
+        self._close_button.setAutoDefault(False)
+        self._close_button.setDefault(False)
+        self._close_button.clicked.connect(self.close)
+        button_row.addWidget(self._close_button)
         layout.addLayout(button_row)
 
+        apply_v13_theme(self)
         self.set_controls_state(feature_states, full_manual_enabled)
 
     def set_controls_state(
@@ -119,6 +173,10 @@ class ManualControlsDialog(QDialog):
         self._updating_controls = True
         try:
             self._full_manual_enabled = bool(full_manual_enabled)
+            if self._full_manual_switch is not None:
+                self._full_manual_switch.blockSignals(True)
+                self._full_manual_switch.setChecked(self._full_manual_enabled)
+                self._full_manual_switch.blockSignals(False)
             for feature_id, checkbox in self._feature_checkboxes.items():
                 checkbox.blockSignals(True)
                 checkbox.setChecked(bool(feature_states.get(feature_id, False)))
@@ -139,6 +197,12 @@ class ManualControlsDialog(QDialog):
             for feature_id, checkbox in self._feature_checkboxes.items()
         }
 
+    def _handle_full_manual_toggled(self, enabled: bool) -> None:
+        if self._updating_controls or self._on_full_manual_toggled is None:
+            return
+        self._on_full_manual_toggled(bool(enabled))
+        self.set_full_manual_enabled(bool(enabled))
+
     def _handle_feature_toggled(self, feature_id: str, enabled: bool) -> None:
         if self._updating_controls:
             return
@@ -148,7 +212,14 @@ class ManualControlsDialog(QDialog):
     def _update_status_text(self) -> None:
         if self._full_manual_enabled:
             self._status_label.setText(
-                "Full Manual is ON. Every listed rule is handled manually; turn it off to tailor controls individually."
+                "Full Manual is ON — all five rule groups are temporarily overridden. "
+                "Turn Full Manual off to tailor individual rules; saved preferences are preserved."
+            )
+            self._status_label.setStyleSheet(
+                f"QLabel {{ background-color: {theme_tokens.AMBER_OVERRIDE.default[0]}; "
+                f"color: {theme_tokens.INK_ON_PARCHMENT}; "
+                f"border: 1px solid {theme_tokens.BRASS_DARK}; "
+                "border-radius: 6px; padding: 7px 10px; font-weight: 600; }"
             )
             return
 
@@ -156,7 +227,13 @@ class ManualControlsDialog(QDialog):
         total_count = len(self._feature_checkboxes)
         if enabled_count:
             self._status_label.setText(
-                f"Custom manual controls are active for {enabled_count} of {total_count} rule groups."
+                f"Custom manual overrides active for {enabled_count} of {total_count} rule groups."
             )
         else:
             self._status_label.setText("All listed rule groups are currently handled automatically.")
+        self._status_label.setStyleSheet(
+            f"QLabel {{ background-color: {theme_tokens.LEATHER_RAISED}; "
+            f"color: {theme_tokens.INK_ON_DARK}; "
+            f"border: 1px solid {theme_tokens.BRASS_DARK}; "
+            "border-radius: 6px; padding: 7px 10px; }"
+        )

@@ -3,20 +3,22 @@
 # (Integrated Battle Music Playback)
 import sys
 import os
+import math
 import re
 import time
 import inspect
 import pygame # Keep for mixer
 import traceback
 import shutil
-from typing import Any, Callable, Union, cast # For type hinting
+from typing import Any, Callable, Union # For type hinting
 
+from PyQt6.QtSvgWidgets import QSvgWidget
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QMenuBar, QApplication, QSizePolicy, QMessageBox,
+    QLabel, QApplication, QSizePolicy, QMessageBox,
     QPushButton, QFileDialog, QInputDialog,
-    QStackedWidget, QDialog, QStatusBar, QLineEdit, QFormLayout,
-    QDialogButtonBox, QListWidget, QListWidgetItem, QCheckBox
+    QStackedWidget, QDialog, QStatusBar, QLineEdit, QFormLayout, QSplitter,
+    QButtonGroup, QRadioButton, QScrollArea, QFrame
 )
 from PyQt6.QtGui import (
     QAction,
@@ -25,11 +27,12 @@ from PyQt6.QtGui import (
     QGuiApplication,
     QImage,
     QPainter,
+    QLinearGradient,
     QColor,
     QPen,
     QFont,
 )
-from PyQt6.QtCore import Qt, pyqtSlot, QTimer, QStandardPaths
+from PyQt6.QtCore import Qt, pyqtSlot, QTimer, QStandardPaths, QSize, QEvent
 from PyQt6.QtCore import QSettings
 
 # Import other UI components
@@ -38,8 +41,8 @@ from .timeline_editor import TimelineEditorWidget # DEFAULT_CLIP_DURATION_SECOND
 from .battle_map_widget import BattleMapWidget
 from .profile_manager_dialog import ProfileManagerDialog
 from .player_view_window import PlayerViewWindow
-from .dm_control_panel import DMControlPanelDialog
-from .hotkey_settings_dialog import HotkeySettingsDialog
+from .dm_control_panel import DMControlPanelDialog, LiveBattleWorkspace
+from .hotkey_settings_dialog import HotkeySettingsDialog, find_hotkey_conflict_message
 from .user_manual_dialog import UserManualDialog
 from .feedback_notes_dialog import FeedbackNotesDialog
 from .update_dialog import (
@@ -65,6 +68,19 @@ from .token_footprint_utils import (
 )
 from core.project_io import LATEST_PROJECT_VERSION, load_project_file, save_project_package
 
+from .theme.campaign_title import CampaignTitle, campaign_name
+from .theme.textures import reduced_decoration
+from .theme import (
+    BrassCheckBox, BrassDivider, EnamelButton, FramedBrassPanel, LeatherFrame, ParchmentCard,
+    ScopeBadge, WalnutFrame, apply_v13_theme,
+)
+from .theme.tokens import (
+    resource_dir, BRASS_BRIGHT, BRASS_DARK, BRASS_MID, CONTROL_GAP, ENAMEL_RAMPS,
+    INK_MUTED_PARCHMENT, INK_ON_DARK, INK_ON_PARCHMENT, LEATHER_BASE, LEATHER_DEEP,
+    PARCHMENT_CONTROL_EDGE, PARCHMENT_DIVIDER, PARCHMENT_HEADER, PARCHMENT_INPUT,
+    heading_font, ui_font,
+)
+
 # Constants
 PROJECT_FILE_EXTENSION = "dcp"
 PROJECT_FILE_FILTER = f"DCP Project Files (*.{PROJECT_FILE_EXTENSION});;All Files (*)"
@@ -79,6 +95,262 @@ try:
     from .battle_map_widget import DEFAULT_MAP_PATH
 except ImportError:
     DEFAULT_MAP_PATH = ""
+
+PREVIEW_PROMPT = "Click an image clip on the timeline to preview"
+
+
+class _ElidedLabel(QLabel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full_text = ""
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+
+    def set_full_text(self, text):
+        self._full_text = text
+        self.setToolTip(text)
+        self._update_text()
+
+    def _update_text(self):
+        self.setText(self.fontMetrics().elidedText(
+            self._full_text, Qt.TextElideMode.ElideRight, self.contentsRect().width()
+        ))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_text()
+
+
+class _ScenePreview(QLabel):
+    def __init__(self):
+        super().__init__(PREVIEW_PROMPT)
+        self._source = QPixmap()
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        self.setMargin(2)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+
+    def show_scene(self, pixmap):
+        self._source = pixmap
+        self._scale_scene()
+
+    def show_message(self, text):
+        self._source = QPixmap()
+        self.setText(text)
+
+    def _scale_scene(self):
+        if not self._source.isNull():
+            area = self.contentsRect().size()
+            if area.width() > 4 and area.height() > 4:
+                dpr = self.devicePixelRatioF()
+                padding = 2 * self.margin()
+                scaled = self._source.scaled(
+                    (area - QSize(padding, padding)) * dpr, Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                scaled.setDevicePixelRatio(dpr)
+                self.setPixmap(scaled)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._source.isNull() or reduced_decoration(self):
+            return
+        # Recess only the DM preview. Keep the original scene and player output clean.
+        with QPainter(self) as painter:
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                x = self.width() if dx < 0 else 0
+                y = self.height() if dy < 0 else 0
+                shade = QLinearGradient(x, y, x + 18 * dx, y + 18 * dy)
+                shade.setColorAt(0, QColor(0, 0, 0, 217))
+                shade.setColorAt(.35, QColor(0, 0, 0, 66))
+                shade.setColorAt(1, Qt.GlobalColor.transparent)
+                painter.fillRect(self.rect(), shade)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._scale_scene()
+
+
+def _session_prompt_layout(dialog, title):
+    dialog.setWindowTitle(title)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(0, 0, 0, 0)
+    shell = LeatherFrame(dialog)
+    shell_layout = QVBoxLayout(shell)
+    shell_layout.setContentsMargins(14, 14, 14, 14)
+    card = ParchmentCard(title, shell)
+    shell_layout.addWidget(card)
+    layout.addWidget(shell)
+    return card.content_layout
+
+
+def _session_prompt_summary(text, *, muted=False):
+    label = QLabel(text)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setWordWrap(True)
+    label.setObjectName("sessionPromptSummary")
+    fill, edge, ink = (
+        (PARCHMENT_HEADER, PARCHMENT_DIVIDER, INK_MUTED_PARCHMENT) if muted
+        else (PARCHMENT_INPUT, PARCHMENT_CONTROL_EDGE, INK_ON_PARCHMENT)
+    )
+    label.setStyleSheet(
+        f"#sessionPromptSummary {{ background: {fill}; border: 1px solid {edge};"
+        f" border-radius: 5px; color: {ink}; padding: 7px 10px; }}"
+    )
+    if muted:
+        font = ui_font()
+        font.setItalic(True)
+        label.setFont(font)
+    return label
+
+
+class MoveTokenToStageDialog(QDialog):
+    def __init__(self, tiers, tokens, parent=None):
+        super().__init__(parent)
+        subject = "Token" if len(tokens) == 1 else "Tokens"
+        layout = _session_prompt_layout(self, f"Move {subject} to Stage")
+        current_ids = {token.get("tier_id") for token in tokens}
+        current_id = next(iter(current_ids)) if len(current_ids) == 1 else None
+        if current_id:
+            current_stage = tokens[0].get("tier_name") or "Unknown stage"
+        else:
+            current_stage = "Multiple stages" if current_ids else "Unknown stage"
+        selection = tokens[0].get("name", "Token") if len(tokens) == 1 else f"{len(tokens)} tokens"
+        self.context_label = _session_prompt_summary(f"Selected: {selection} · Currently on {current_stage}")
+        layout.addWidget(self.context_label)
+
+        stage_scroll = QScrollArea()
+        stage_scroll.setWidgetResizable(True)
+        stage_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        stage_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        stage_scroll.setStyleSheet("QScrollArea, QWidget#stageRows { background: transparent; }")
+        rows = QWidget()
+        rows.setObjectName("stageRows")
+        rows_layout = QVBoxLayout(rows)
+        rows_layout.setContentsMargins(1, 1, 1, 1)
+        rows_layout.setSpacing(5)
+        self._tokens = list(tokens)
+        self.stage_buttons = QButtonGroup(self)
+        normal = ENAMEL_RAMPS["secondary"]
+        selected = ENAMEL_RAMPS["primary"]
+        for index, tier in enumerate(tiers):
+            stage_number = f"Stage {index + 1}"
+            name = tier.get("name", stage_number)
+            if name == stage_number:
+                name = tier.get("map_name") or name
+            text = stage_number if name == stage_number else f"{stage_number} · {name}"
+            row = QRadioButton(text)
+            row.setObjectName("destinationStage")
+            row.setProperty("stageId", tier["id"])
+            row.setProperty("surface", "dark")
+            row.setToolTip(text)
+            row.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            row.setStyleSheet(
+                f"#destinationStage {{ background: {normal.default[0]}; color: {INK_ON_DARK};"
+                f" border: 1px solid {BRASS_MID}; border-radius: 6px; padding: 6px 10px; spacing: 8px; }}"
+                f"#destinationStage:hover {{ background: {normal.hover[0]}; }}"
+                f"#destinationStage:checked {{ background: {selected.default[0]}; border-color: {BRASS_BRIGHT}; }}"
+                f"#destinationStage:focus {{ border: 2px solid {BRASS_BRIGHT}; padding: 5px 9px; }}"
+                f"#destinationStage::indicator:unchecked {{ width: 14px; height: 14px; border-radius: 8px;"
+                f" border: 2px solid #D6C3A5; background: rgba(18, 13, 9, 170); }}"
+                f"#destinationStage::indicator:unchecked:hover {{ border-color: {BRASS_BRIGHT}; }}"
+            )
+            self.stage_buttons.addButton(row, index)
+            rows_layout.addWidget(row)
+        if tiers:
+            first_destination = next((i for i, tier in enumerate(tiers) if tier["id"] != current_id), 0)
+            self.stage_buttons.button(first_destination).setChecked(True)
+        stage_scroll.setWidget(rows)
+        stage_scroll.setFixedHeight(min(rows.sizeHint().height(), 245) + 2)
+        self.stage_buttons.buttonToggled.connect(
+            lambda button, checked: stage_scroll.ensureWidgetVisible(button) if checked else None
+        )
+        layout.addWidget(stage_scroll)
+
+        self.reserve_checkbox = BrassCheckBox("Set to Reserve after moving")
+        layout.addWidget(self.reserve_checkbox)
+        caption = QLabel("Keeps token off initiative until reactivated (applies to all selected tokens).")
+        caption.setProperty("themeMuted", True)
+        font = ui_font()
+        font.setItalic(True)
+        caption.setFont(font)
+        caption.setContentsMargins(26, 0, 0, 4)
+        layout.addWidget(caption)
+
+        footer = QHBoxLayout()
+        self.cancel_button = EnamelButton("Cancel")
+        self.move_button = EnamelButton(f"Move {subject}", variant="primary")
+        self.cancel_button.clicked.connect(self.reject)
+        self.move_button.clicked.connect(self.accept)
+        footer.addWidget(self.cancel_button, 1)
+        footer.addWidget(self.move_button, 1)
+        layout.addLayout(footer)
+        self.stage_buttons.buttonToggled.connect(lambda *_: self._update_move_enabled())
+        self.reserve_checkbox.toggled.connect(lambda *_: self._update_move_enabled())
+        self._update_move_enabled()
+        apply_v13_theme(self, "mixed")
+        self.setMinimumWidth(440)
+
+    def _update_move_enabled(self):
+        target_id = self.selected_stage_id()
+        if not target_id or not self._tokens:
+            self.move_button.setEnabled(False)
+            return
+        set_reserve = self.reserve_checkbox.isChecked()
+        will_change = any(
+            token.get("tier_id") != target_id
+            or (set_reserve and str(token.get("combat_participation", "active")).strip().lower() != "reserve")
+            for token in self._tokens
+        )
+        self.move_button.setEnabled(will_change)
+
+    def selected_stage_id(self):
+        button = self.stage_buttons.checkedButton()
+        return button.property("stageId") if button else None
+
+
+class EndSessionOverridesDialog(QDialog):
+    DISCARD = 1
+    APPLY = 2
+
+    def __init__(self, summary, parent=None):
+        super().__init__(parent)
+        layout = _session_prompt_layout(self, "End Presentation Session")
+        clip_count = summary["changed_clip_count"]
+        skip_count = summary["skip_range_count"]
+        if clip_count:
+            noun = "clip change" if clip_count == 1 else "clip changes"
+            summary_label = _session_prompt_summary(
+                f"{clip_count} {noun} can be saved to the campaign."
+            )
+            summary_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(summary_label)
+        if skip_count:
+            noun = "range" if skip_count == 1 else "ranges"
+            skip_label = _session_prompt_summary(
+                f"{skip_count} temporary skip {noun} will be discarded automatically.", muted=bool(clip_count)
+            )
+            skip_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(skip_label)
+
+        self.keep_open_button = EnamelButton("Keep Session Open")
+        self.keep_open_button.clicked.connect(self.reject)
+        self.keep_open_button.setDefault(True)
+        layout.addWidget(self.keep_open_button)
+
+        self.discard_button = EnamelButton("Discard Overrides", variant="destructive")
+        self.discard_button.clicked.connect(lambda: self.done(self.DISCARD))
+        layout.addWidget(self.discard_button)
+
+        self.apply_button = None
+        if clip_count:
+            self.apply_button = EnamelButton("Apply Clip Changes && End", variant="primary")
+            self.apply_button.clicked.connect(lambda: self.done(self.APPLY))
+            layout.addWidget(self.apply_button)
+        apply_v13_theme(self, "mixed")
+        self.setMinimumWidth(440)
+
 
 class MainWindow(QMainWindow):
     def __init__(self, parent=None, audio_startup_error: Union[str, None] = None):
@@ -154,6 +426,9 @@ class MainWindow(QMainWindow):
             self._sync_player_battle_snapshot,
             "_sync_player_battle_snapshot_debounced",
         )
+        self.timeline_resume_timer = QTimer(self)
+        self.timeline_resume_timer.setSingleShot(True)
+        self.timeline_resume_timer.setInterval(200)
         self.encounter_runtime_by_clip_id: dict[str, dict[str, Any]] = {}
         self.active_encounter_clip_id: Union[str, None] = None
         self._loaded_project_temp_dir: Union[str, None] = None
@@ -161,11 +436,14 @@ class MainWindow(QMainWindow):
         self._audio_warning_shown_once = False
         self._skip_range_reminder_shown_once = False
         self._slot_exception_dialog_active = False
+        self._dm_authored_selection_id = None
         self.dm_runtime_state: dict[str, Any] = {"clip_overrides": {}, "skip_ranges": [], "meta": {}}
         self.player_battle_follow_dm_camera = True
         self.player_battle_follow_dm_zoom = False
         self.player_battle_follow_dm_stage = True
+        self._project_load_generation = 0
         self.player_battle_locked_stage_id: Union[str, None] = None
+        self._player_battle_locked_encounter_id: Union[tuple[int, str], None] = None
         self.player_battle_preserve_aspect = True
         self._hotkey_settings = QSettings("D&D Campaign Presenter", "D&D Campaign Presenter")
         self._movement_count_mode = self._normalize_movement_count_mode(
@@ -187,7 +465,8 @@ class MainWindow(QMainWindow):
         self._create_menu_bar()
         self._create_central_widget() 
         self._create_status_bar()
-        self._update_presentation_button_states()
+        apply_v13_theme(self, "mixed")
+        self._update_editing_controls_for_mode()
         if self._audio_startup_error or not self._is_mixer_ready():
             QTimer.singleShot(0, lambda: self._show_audio_unavailable_warning_once("startup"))
         QTimer.singleShot(2500, self._maybe_start_background_update_check)
@@ -274,10 +553,15 @@ class MainWindow(QMainWindow):
         signal.connect(guarded_slot)
 
     @staticmethod
-    def _shortcut_to_text(sequence: QKeySequence) -> str:
+    def _shortcut_to_text(
+        sequence: QKeySequence | str,
+        text_format: QKeySequence.SequenceFormat = QKeySequence.SequenceFormat.PortableText,
+    ) -> str:
+        if isinstance(sequence, str):
+            sequence = QKeySequence.fromString(sequence.strip(), QKeySequence.SequenceFormat.PortableText)
         if not isinstance(sequence, QKeySequence):
             return ""
-        return sequence.toString(QKeySequence.SequenceFormat.PortableText)
+        return sequence.toString(text_format)
 
     @staticmethod
     def _action_display_text(action: QAction) -> str:
@@ -301,9 +585,7 @@ class MainWindow(QMainWindow):
         self._custom_hotkeys = {}
         for action_id in self._hotkey_action_order:
             saved_value = self._hotkey_settings.value(f"hotkeys/{action_id}", "", type=str)
-            shortcut_text = str(saved_value or "").strip()
-            if shortcut_text:
-                shortcut_text = self._shortcut_to_text(QKeySequence(shortcut_text))
+            shortcut_text = self._shortcut_to_text(saved_value or "")
             self._custom_hotkeys[action_id] = shortcut_text
             self._apply_registered_action_shortcuts(action_id)
 
@@ -318,7 +600,9 @@ class MainWindow(QMainWindow):
         existing_texts = {self._shortcut_to_text(sequence) for sequence in shortcuts}
         custom_text = self._custom_hotkeys.get(action_id, "")
         if custom_text:
-            custom_sequence = QKeySequence(custom_text)
+            custom_sequence = QKeySequence.fromString(
+                custom_text, QKeySequence.SequenceFormat.PortableText
+            )
             normalized_custom_text = self._shortcut_to_text(custom_sequence)
             if normalized_custom_text and normalized_custom_text not in existing_texts:
                 shortcuts.append(custom_sequence)
@@ -348,20 +632,12 @@ class MainWindow(QMainWindow):
             action = entry.get("action")
             if not isinstance(action, QAction):
                 continue
-            builtin_text = ", ".join(
-                shortcut_text
-                for shortcut_text in (
-                    self._shortcut_to_text(sequence)
-                    for sequence in entry.get("base_shortcuts", [])
-                )
-                if shortcut_text
-            )
             entries.append(
                 {
                     "id": action_id,
                     "menu": str(entry.get("menu", "")),
                     "command": self._action_display_text(action),
-                    "builtin_shortcuts": builtin_text,
+                    "builtin_shortcuts": list(entry.get("base_shortcuts", [])),
                     "custom_shortcut": self._custom_hotkeys.get(action_id, ""),
                 }
             )
@@ -369,25 +645,18 @@ class MainWindow(QMainWindow):
 
     def _find_hotkey_conflict_message(self, custom_hotkeys: dict[str, str]) -> str:
         reserved_shortcuts = self._build_reserved_shortcut_map()
-        custom_owners: dict[str, str] = {}
+        action_names: dict[str, str] = {}
         for action_id in self._hotkey_action_order:
-            shortcut_text = str(custom_hotkeys.get(action_id, "") or "").strip()
-            if shortcut_text:
-                shortcut_text = self._shortcut_to_text(QKeySequence(shortcut_text))
-            if not shortcut_text:
-                continue
             entry = self._hotkey_actions.get(action_id, {})
             action = entry.get("action")
             command_name = self._action_display_text(action) if isinstance(action, QAction) else action_id
-            owner = f"{entry.get('menu', '')} -> {command_name}"
-            reserved_owner = reserved_shortcuts.get(shortcut_text)
-            if reserved_owner:
-                return f"{shortcut_text} is already reserved by {reserved_owner}."
-            previous_owner = custom_owners.get(shortcut_text)
-            if previous_owner:
-                return f"{shortcut_text} is assigned to both {previous_owner} and {owner}."
-            custom_owners[shortcut_text] = owner
-        return ""
+            action_names[action_id] = f"{entry.get('menu', '')} -> {command_name}"
+        return find_hotkey_conflict_message(
+            custom_hotkeys,
+            reserved_shortcuts,
+            action_names,
+            self._hotkey_action_order,
+        )
 
     def _save_custom_hotkeys(self, custom_hotkeys: dict[str, str]) -> bool:
         conflict_message = self._find_hotkey_conflict_message(custom_hotkeys)
@@ -397,8 +666,7 @@ class MainWindow(QMainWindow):
 
         normalized_hotkeys: dict[str, str] = {}
         for action_id in self._hotkey_action_order:
-            shortcut_text = str(custom_hotkeys.get(action_id, "") or "").strip()
-            normalized_text = self._shortcut_to_text(QKeySequence(shortcut_text)) if shortcut_text else ""
+            normalized_text = self._shortcut_to_text(str(custom_hotkeys.get(action_id, "") or ""))
             normalized_hotkeys[action_id] = normalized_text
             if normalized_text:
                 self._hotkey_settings.setValue(f"hotkeys/{action_id}", normalized_text)
@@ -417,30 +685,40 @@ class MainWindow(QMainWindow):
             self._build_reserved_shortcut_map(),
             self,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        if self._save_custom_hotkeys(dialog.get_shortcuts()) and self._status_bar:
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            shortcuts = dialog.get_shortcuts()
+        finally:
+            dialog.deleteLater()
+        if self._save_custom_hotkeys(shortcuts) and self._status_bar:
             self._status_bar.showMessage("Hotkey settings saved.", 4000)
 
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
+        menu_bar.setNativeMenuBar(True)
         # File Menu
         file_menu = menu_bar.addMenu("&File")
-        new_action = QAction("&New Project", self, shortcut=QKeySequence.StandardKey.New)
+        new_action = QAction("&New Project", self)
+        new_action.setShortcuts(QKeySequence.StandardKey.New)
         self._connect_safe(new_action.triggered, self.new_project, "new_project")
         self._register_hotkey_action("file.new_project", "File", new_action)
-        load_action = QAction("&Load Project...", self, shortcut=QKeySequence.StandardKey.Open)
+        load_action = QAction("&Load Project...", self)
+        load_action.setShortcuts(QKeySequence.StandardKey.Open)
         self._connect_safe(load_action.triggered, self.load_project, "load_project")
         self._register_hotkey_action("file.load_project", "File", load_action)
-        save_action = QAction("&Save Project", self, shortcut=QKeySequence.StandardKey.Save)
+        save_action = QAction("&Save Project", self)
+        save_action.setShortcuts(QKeySequence.StandardKey.Save)
         self._connect_safe(save_action.triggered, self.save_project, "save_project")
         self._register_hotkey_action("file.save_project", "File", save_action)
-        save_as_action = QAction("Save Project &As...", self, shortcut=QKeySequence.StandardKey.SaveAs)
+        save_as_action = QAction("Save Project &As...", self)
+        save_as_action.setShortcuts(QKeySequence.StandardKey.SaveAs)
         self._connect_safe(save_as_action.triggered, self.save_project_as, "save_project_as")
         self._register_hotkey_action("file.save_project_as", "File", save_as_action)
         self.import_assets_action = QAction("&Import Assets...", self)
         self._register_hotkey_action("file.import_assets", "File", self.import_assets_action)
-        exit_action = QAction("E&xit", self, shortcut=QKeySequence.StandardKey.Quit)
+        exit_action = QAction("E&xit", self)
+        exit_action.setShortcuts(QKeySequence.StandardKey.Quit)
         exit_action.triggered.connect(self.close)
         self._register_hotkey_action("file.exit", "File", exit_action)
         file_menu.addActions([new_action, load_action, save_action, save_as_action])
@@ -490,7 +768,7 @@ class MainWindow(QMainWindow):
         self._register_hotkey_action("edit.hotkey_settings", "Edit", self.hotkey_settings_action)
 
         # View Menu
-        view_menu = menu_bar.addMenu("&View")
+        self.view_menu = view_menu = menu_bar.addMenu("&View")
         self.toggle_presentation_action = QAction("Start Presentation Session", self)
         self._connect_safe(
             self.toggle_presentation_action.triggered,
@@ -527,6 +805,12 @@ class MainWindow(QMainWindow):
         )
         view_menu.addAction(self.full_manual_action)
         self._register_hotkey_action("view.full_manual", "View", self.full_manual_action)
+        self.show_grid_coords_action = QAction("Show Grid Coordinates", self)
+        self.show_grid_coords_action.setCheckable(True)
+        self.show_grid_coords_action.setChecked(True)
+        self.show_grid_coords_action.setEnabled(False)
+        view_menu.addAction(self.show_grid_coords_action)
+        self._register_hotkey_action("view.show_grid_coords", "View", self.show_grid_coords_action)
         view_menu.addSeparator()
         self.player_battle_follow_dm_stage_action = QAction("Player Battle: Follow DM Stage", self)
         self.player_battle_follow_dm_stage_action.setCheckable(True)
@@ -615,88 +899,40 @@ class MainWindow(QMainWindow):
         self.stacked_widget = QStackedWidget()
         self.setCentralWidget(self.stacked_widget)
         
-        # --- Presentation View ---
-        self.presentation_widget = QWidget()
-        pres_main_layout = QVBoxLayout(self.presentation_widget)
-        pres_main_layout.setSpacing(6) 
+        self.presentation_widget = LeatherFrame()
+        workbench = QVBoxLayout(self.presentation_widget)
+        workbench.setContentsMargins(0, 0, 0, 0)
+        workbench.setSpacing(CONTROL_GAP)
+        workbench.addWidget(self._create_workbench_header())
 
-        self.preview_label = QLabel("Click an image clip on the timeline to preview")
-        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_label.setStyleSheet("background-color: #282828; border: 1px solid #1e1e1e; color: white; font-size: 14pt;")
-        self.preview_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.preview_label.setMinimumHeight(200)
-        pres_main_layout.addWidget(self.preview_label, 3)
-
-        # --- Playback Controls Row ---
-        playback_controls_widget = QWidget()
-        playback_controls_layout = QHBoxLayout(playback_controls_widget)
-        playback_controls_layout.setContentsMargins(0, 0, 0, 0)
-        
-        self.play_button = QPushButton("Play ▶")
-        self.stop_button = QPushButton("Stop ■")
-        self.next_scene_button = QPushButton("Next Scene >")
-        self.delete_selected_clip_button = QPushButton("Delete Selected Clip")
-        self.delete_selected_clip_button.setEnabled(False)
-        self.dm_panel_button = QPushButton("DM Panel")
-        
-        playback_controls_layout.addWidget(self.play_button)
-        playback_controls_layout.addWidget(self.stop_button)
-        playback_controls_layout.addSpacing(20)
-        playback_controls_layout.addWidget(self.next_scene_button)
-        playback_controls_layout.addSpacing(8)
-        playback_controls_layout.addWidget(self.delete_selected_clip_button)
-        playback_controls_layout.addSpacing(12)
-        playback_controls_layout.addWidget(self.dm_panel_button)
-        playback_controls_layout.addStretch(1) 
-        pres_main_layout.addWidget(playback_controls_widget)
-
-        # --- Clip Edit and Encounter Controls Row ---
-        self.clip_properties_container_mw = QWidget() 
-        clip_edit_controls_layout = QHBoxLayout(self.clip_properties_container_mw)
-        clip_edit_controls_layout.setContentsMargins(0,0,0,0)
-        
-        self.insert_encounter_button = QPushButton("Insert Encounter 💀")
-        self.insert_encounter_button.setToolTip("Insert battle encounter marker")
-        clip_edit_controls_layout.addWidget(self.insert_encounter_button)
-        clip_edit_controls_layout.addSpacing(20) 
-
-        # Numeric inputs for clip properties
-        self.clip_time_fields_container_mw = QWidget()
-        clip_time_form_layout = QFormLayout(self.clip_time_fields_container_mw)
-        clip_time_form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows) 
-        clip_time_form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-
-
-        self.clip_start_time_input_mw = QLineEdit()
-        self.clip_start_time_input_mw.setPlaceholderText("M:SS.hh")
-        self.clip_start_time_input_mw.setFixedWidth(90)
-        clip_time_form_layout.addRow("Start:", self.clip_start_time_input_mw)
-
-        self.clip_duration_input_mw = QLineEdit()
-        self.clip_duration_input_mw.setPlaceholderText("S.hh")
-        self.clip_duration_input_mw.setFixedWidth(90)
-        clip_time_form_layout.addRow("Duration:", self.clip_duration_input_mw)
-        
-        clip_edit_controls_layout.addWidget(self.clip_time_fields_container_mw)
-        clip_edit_controls_layout.addStretch(1) 
-
-        pres_main_layout.addWidget(self.clip_properties_container_mw)
-        if self.clip_time_fields_container_mw:
-            self.clip_time_fields_container_mw.setVisible(False)
-
-
-        # --- Asset Bin and Timeline ---
+        self.workbench_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.workbench_splitter.setChildrenCollapsible(False)
         self.asset_bin = AssetBinWidget()
-        print(f"DEBUG MainWindow: self.asset_bin created: {self.asset_bin} (type: {type(self.asset_bin)})")
-        self.asset_bin.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
-        self.asset_bin.setMinimumHeight(150)
-        pres_main_layout.addWidget(self.asset_bin, 2)
+        self.view_menu.addSeparator()
+        self.asset_bin.install_layout_menu(self.view_menu, self._hotkey_settings)
+        self.workbench_splitter.addWidget(self.asset_bin)
+        self.workbench_splitter.addWidget(self._create_scene_preview())
+        self.workbench_splitter.addWidget(self._create_clip_inspector())
+        self.workbench_splitter.setHandleWidth(8)
+        for index in (0, 1, 2):
+            self.workbench_splitter.setStretchFactor(index, 1)
+        self.workbench_splitter.setSizes([260, 480, 260])
+        workbench.addWidget(self.workbench_splitter, 7)
 
-        self.timeline_editor = TimelineEditorWidget(asset_bin_ref=self.asset_bin, token_profiles_ref=self.token_profiles)
-        print(f"DEBUG MainWindow: self.timeline_editor created, asset_bin_ref passed: {self.asset_bin}")
-        self.timeline_editor.setMinimumHeight(200) 
-        pres_main_layout.addWidget(self.timeline_editor, 1)
-        
+        timeline_well = QFrame()
+        timeline_well.setObjectName("timelineWell")
+        timeline_well.setStyleSheet(
+            "QFrame#timelineWell { background: #1c2020; border: 1px solid #947549; border-radius: 7px; }"
+        )
+        timeline_well.setContentsMargins(8, 8, 8, 8)
+        timeline_layout = QVBoxLayout(timeline_well)
+        timeline_layout.setContentsMargins(0, 0, 0, 0)
+        self.timeline_editor = TimelineEditorWidget(
+            asset_bin_ref=self.asset_bin, token_profiles_ref=self.token_profiles
+        )
+        timeline_layout.addWidget(self.timeline_editor)
+        workbench.addWidget(timeline_well, 3)
+
         self.stacked_widget.addWidget(self.presentation_widget)
 
         # --- Battle Map View ---
@@ -705,10 +941,153 @@ class MainWindow(QMainWindow):
             token_asset_path_supplier=(self.asset_bin.get_token_asset_paths if self.asset_bin else None),
         )
         self.battle_map_widget.set_movement_count_mode(self._movement_count_mode)
-        self.stacked_widget.addWidget(self.battle_map_widget)
-        
+        self.show_grid_coords_action.toggled.connect(self.battle_map_widget._set_grid_coordinate_labels_visible)
+        self.live_workspace = LiveBattleWorkspace(
+            self.battle_map_widget,
+            self.show_grid_coords_action,
+            {
+                "Follow Stage": self.player_battle_follow_dm_stage_action,
+                "Follow Camera": self.player_battle_follow_dm_camera_action,
+                "Follow Zoom": self.player_battle_follow_dm_zoom_action,
+                "Preserve Aspect": self.player_battle_preserve_aspect_action,
+            },
+            self._open_dm_control_panel,
+        )
+        self.stacked_widget.addWidget(self.live_workspace)
+
         self.stacked_widget.setCurrentIndex(PRESENTATION_VIEW_INDEX)
+        self.stacked_widget.currentChanged.connect(self._handle_workspace_mode_changed)
         self._connect_signals()
+
+    def _handle_workspace_mode_changed(self, index):
+        in_battle = index == BATTLE_MAP_VIEW_INDEX
+        self.show_grid_coords_action.setEnabled(in_battle)
+        self._update_workbench_mode()
+        if in_battle:
+            self._update_hover_time("")
+            self._ensure_dm_control_panel()
+            self._sync_dm_panel_from_timeline()
+            self.live_workspace.refresh_combat()
+            self.live_workspace.refresh_manual()
+        else:
+            self.battle_map_widget.clear_live_encounter()
+            self.live_workspace.refresh_combat()
+            self.live_workspace.miniature.show_frame(None, "Presentation inactive")
+
+    def _create_workbench_header(self):
+        header = LeatherFrame(show_corners=True, green=True)
+        header.setContentsMargins(14, 6, 14, 6)
+        row = QHBoxLayout(header)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(CONTROL_GAP)
+        self.workbench_title = CampaignTitle()
+        self.windowTitleChanged.connect(self._update_workbench_title)
+        self._update_workbench_title()
+        row.addWidget(self.workbench_title, 1)
+        self.presentation_button = EnamelButton("Start Presentation", variant="primary", icon_name="play")
+        self.presentation_button.setMinimumSize(230, 44)
+        self.presentation_button.clicked.connect(self.toggle_presentation_action.trigger)
+        row.addWidget(self.presentation_button)
+        return header
+
+    def _update_workbench_title(self):
+        filename = os.path.basename(self.current_project_path) if self.current_project_path else ""
+        title = campaign_name(filename)
+        self.workbench_title.setText(title + (" *" if self.project_modified else ""))
+        self.workbench_title.setToolTip(filename or title)
+
+    def _create_scene_preview(self):
+        panel = FramedBrassPanel("SCENE PREVIEW", body_surface="felt", bare_header=True)
+        column = panel.content_layout
+        column.setSpacing(10)
+        frame = WalnutFrame(oiled=True)
+        frame.setContentsMargins(14, 14, 14, 14)
+        inset = QVBoxLayout(frame)
+        inset.setContentsMargins(0, 0, 0, 0)
+        self.preview_label = _ScenePreview()
+        self.preview_label.setStyleSheet(
+            "background: #17110D; border: 1.5px solid #8D6E3E; border-radius: 5px;"
+        )
+        self.preview_label.setMinimumHeight(120)
+        self.preview_label.setToolTip("No scene selected")
+        inset.addWidget(self.preview_label)
+        column.addWidget(frame, 1)
+
+        transport = QHBoxLayout()
+        transport.setSpacing(CONTROL_GAP)
+        self.play_button = EnamelButton("Play", variant="primary", icon_name="play")
+        self.play_button.setMinimumWidth(self.play_button.fontMetrics().horizontalAdvance("Pause") + 46)
+        self.stop_button = EnamelButton("Stop", variant="secondary", icon_name="stop")
+        self.next_scene_button = EnamelButton("Next Scene", variant="secondary", icon_name="next-scene")
+        self.transport_timecode = QLabel("0:00.00")
+        self.transport_timecode.setFont(ui_font(12, tabular=True))
+        self.transport_timecode.setMinimumSize(88, 34)
+        self.transport_timecode.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.transport_timecode.setStyleSheet(
+            f"background: #1F1611; border: 1px solid {BRASS_MID}; border-radius: 5px; padding: 4px 8px;"
+        )
+        for button in (self.play_button, self.stop_button, self.next_scene_button):
+            button.setMinimumHeight(34)
+            button.setMinimumWidth(max(button.minimumWidth(), button.sizeHint().width()))
+            transport.addWidget(button, 1)
+        transport.addWidget(self.transport_timecode)
+        column.addLayout(transport)
+        return panel
+
+    def _create_clip_inspector(self):
+        self.clip_inspector = FramedBrassPanel("CLIP INSPECTOR", body_surface="parchment", bare_header=True)
+        self.clip_properties_container_mw = self.clip_inspector.body
+        layout = self.clip_inspector.content_layout
+        layout.addWidget(BrassDivider())
+        self.inspector_clip_name = _ElidedLabel()
+        self.inspector_clip_name.setFont(heading_font(15, bold=True))
+        self.inspector_clip_name.set_full_text("No clip selected")
+        layout.addWidget(self.inspector_clip_name)
+        self.inspector_clip_kind = ScopeBadge("No Clip Selected")
+        layout.addWidget(self.inspector_clip_kind, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addSpacing(8)
+
+        self.clip_time_fields_container_mw = QWidget()
+        form = QFormLayout(self.clip_time_fields_container_mw)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.clip_start_time_input_mw = QLineEdit()
+        self.clip_duration_input_mw = QLineEdit()
+        for label, field, placeholder in (
+            ("Start", self.clip_start_time_input_mw, "M:SS.hh"),
+            ("Duration", self.clip_duration_input_mw, "S.hh"),
+        ):
+            field.setPlaceholderText(placeholder)
+            field.setFont(ui_font(12, tabular=True))
+            field.setMinimumWidth(76)
+            field_label = QLabel(label)
+            field_label.setFont(heading_font(12))
+            field_label.setBuddy(field)
+            form.addRow(field_label, field)
+        layout.addWidget(self.clip_time_fields_container_mw)
+        layout.addSpacing(6)
+        self.insert_encounter_button = EnamelButton(
+            "Insert Encounter...", variant="secondary", surface="light", icon_name="crossed-swords"
+        )
+        self.insert_encounter_button.setToolTip("Insert battle encounter marker")
+        self.edit_encounter_button = EnamelButton("Edit Encounter", surface="light", icon_name="crossed-swords")
+        self.edit_encounter_button.hide()
+        layout.addWidget(self.edit_encounter_button)
+        self.delete_selected_clip_button = EnamelButton(
+            "Delete Clip", variant="destructive", surface="light", icon_name="trash"
+        )
+        self.dm_panel_button = EnamelButton("DM Panel", surface="light", icon_name="panel-dock")
+        self.dm_panel_button.clicked.connect(self.open_dm_panel_action.trigger)
+        for button in (self.delete_selected_clip_button, self.dm_panel_button, self.insert_encounter_button):
+            button.setMinimumHeight(38)
+            layout.addWidget(button)
+        self.inspector_art = QSvgWidget()
+        self.inspector_art.renderer().setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
+        self.inspector_art.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.inspector_art.setMaximumHeight(86)
+        layout.addWidget(self.inspector_art, 1)
+        return self.clip_inspector
 
     @staticmethod
     def _normalize_movement_count_mode(mode: Any) -> str:
@@ -717,8 +1096,24 @@ class MainWindow(QMainWindow):
     def _create_status_bar(self):
         self._status_bar = QStatusBar(self)
         self.setStatusBar(self._status_bar)
-        self.hover_time_label = QLabel(" Timeline Time: --:--.-- ")
-        self._status_bar.addPermanentWidget(self.hover_time_label)
+        self._status_bar.setStyleSheet(
+            "QStatusBar { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
+            f" stop:0 {LEATHER_BASE}, stop:1 {LEATHER_DEEP}); color: {INK_ON_DARK};"
+            f" border-top: 1px solid {BRASS_DARK}; }}"
+            "QStatusBar::item { border: none; }"
+        )
+        self._status_bar.setContentsMargins(14, 0, 14, 0)
+        # Give idle status-bar space back to the timeline. Timed notices and
+        # persistent battle placement progress still use QStatusBar.showMessage.
+        self._status_bar.hide()
+        self._status_bar.messageChanged.connect(lambda text: self._status_bar.setVisible(bool(text)))
+        ruler = self.timeline_editor.ruler_frame
+        self.hover_time_label = QLabel(ruler)
+        self.hover_time_label.setGeometry(0, 0, ruler.label_offset - 6, ruler.height())
+        self.hover_time_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hover_time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hover_time_label.setFont(ui_font(11, tabular=True))
+        self.hover_time_label.setStyleSheet(f"color: {BRASS_BRIGHT}; background: transparent;")
 
     def _preferred_player_screen(self):
         screens = QGuiApplication.screens()
@@ -851,6 +1246,7 @@ class MainWindow(QMainWindow):
         self.player_battle_sync_timer.stop()
         self.player_battle_refresh_debounce_timer.stop()
         self.is_presentation_session_active = False
+        self.live_workspace.miniature.show_frame(None, "Presentation inactive")
         if self.toggle_presentation_action:
             self.toggle_presentation_action.setText("Start Presentation Session")
         if self.player_view_window:
@@ -942,7 +1338,13 @@ class MainWindow(QMainWindow):
                 "_handle_dm_manual_control_toggled",
             )
             self.dm_control_panel.set_movement_count_mode(self._movement_count_mode)
+            self.live_workspace.bind_panel(self.dm_control_panel)
+            self.battle_map_widget.paintToolsChanged.connect(self._sync_dm_panel_paint_tools)
+            self._sync_dm_panel_paint_tools()
         return self.dm_control_panel
+
+    def _sync_dm_panel_paint_tools(self):
+        self.dm_control_panel.set_paint_tool_state(*self.battle_map_widget.get_paint_tool_state())
 
     @pyqtSlot()
     def _open_dm_control_panel(self):
@@ -966,15 +1368,12 @@ class MainWindow(QMainWindow):
             for entry in clip_snapshots
             if isinstance(entry, dict) and isinstance(entry.get("id"), str)
         }
+        in_battle_mode = self.stacked_widget.currentIndex() == BATTLE_MAP_VIEW_INDEX
         selected_clip = self.timeline_editor.get_selected_clip_data()
-        selected_clip_id = selected_clip.get("id") if isinstance(selected_clip, dict) else None
-        if not isinstance(selected_clip_id, str) or selected_clip_id not in clip_ids:
-            panel_selected_clip_id = self.dm_control_panel.get_selected_clip_id()
-            if isinstance(panel_selected_clip_id, str) and panel_selected_clip_id in clip_ids:
-                selected_clip_id = panel_selected_clip_id
-            else:
-                selected_clip_id = None
-        in_battle_mode = bool(self.stacked_widget and self.stacked_widget.currentIndex() == BATTLE_MAP_VIEW_INDEX)
+        authored_id = selected_clip.get("id") if isinstance(selected_clip, dict) else None
+        panel_id = self.dm_control_panel.get_selected_clip_id()
+        candidates = (panel_id, self.active_encounter_clip_id, authored_id) if in_battle_mode else (panel_id, authored_id)
+        selected_clip_id = next((clip_id for clip_id in candidates if clip_id in clip_ids), None)
         self.dm_control_panel.set_runtime_state(self.dm_runtime_state)
         self.dm_control_panel.set_clip_snapshot(clip_snapshots)
         self.dm_control_panel.set_playhead_time(self.timeline_editor.current_time_seconds)
@@ -1001,6 +1400,7 @@ class MainWindow(QMainWindow):
                 self.battle_map_widget.get_manual_control_overrides(),
             )
         self.dm_control_panel.set_movement_count_mode(self._movement_count_mode)
+        self._sync_dm_panel_paint_tools()
         if self.initiative_manager_dialog and self.initiative_manager_dialog.isVisible() and self.battle_map_widget:
             if not self.initiative_manager_dialog.has_pending_changes():
                 self.initiative_manager_dialog.refresh_from_source()
@@ -1040,9 +1440,11 @@ class MainWindow(QMainWindow):
         if loop_enabled == self._active_battle_music_loop:
             return
         try:
+            from core.audio_waveform import audio_mixer_lock
             current_pos_seconds = max(0.0, pygame.mixer.music.get_pos() / 1000.0)
             pygame.mixer.music.stop()
-            pygame.mixer.music.load(self._active_battle_music_path)
+            with audio_mixer_lock():
+                pygame.mixer.music.load(self._active_battle_music_path)
             pygame.mixer.music.set_volume(self.timeline_editor.get_effective_battle_music_volume_for_clip(self.active_encounter_clip_id))
             try:
                 pygame.mixer.music.play(loops=-1 if loop_enabled else 0, start=current_pos_seconds)
@@ -1093,7 +1495,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "Clip Overrides Applied",
-            f"Applied {fields_updated} clip field change(s) into the campaign timeline.",
+            f"Applied {fields_updated} field change(s) across {apply_result['clips_updated']} clip(s).",
         )
 
     @pyqtSlot()
@@ -1261,9 +1663,12 @@ class MainWindow(QMainWindow):
                 token_profiles_ref=self.token_profiles,
                 parent=self,
             )
-            if stats_dialog.exec() == QDialog.DialogCode.Accepted:
-                updates = stats_dialog.get_updates()
-                self.battle_map_widget.update_token_runtime_by_id(token_id, updates)
+            try:
+                if stats_dialog.exec() == QDialog.DialogCode.Accepted:
+                    updates = stats_dialog.get_updates()
+                    self.battle_map_widget.update_token_runtime_by_id(token_id, updates)
+            finally:
+                stats_dialog.deleteLater()
 
             self._sync_dm_panel_from_timeline()
             self._refresh_initiative_manager_after_generated_token_update()
@@ -1497,48 +1902,47 @@ class MainWindow(QMainWindow):
     def _handle_dm_battle_token_move_stage_requested(self, token_ids: list):
         if not self.battle_map_widget:
             return
-        normalized_token_ids = [
-            token_id
-            for token_id in token_ids
-            if isinstance(token_id, str) and token_id
-        ]
-        if not normalized_token_ids:
+        requested_ids = dict.fromkeys(token_id for token_id in token_ids if isinstance(token_id, str) and token_id)
+        if not requested_ids:
             return
         tiers = self.battle_map_widget.get_map_tier_options()
         if len(tiers) <= 1:
             QMessageBox.information(self, "Move to Stage", "This encounter only has one stage.")
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Move Tokens to Stage" if len(normalized_token_ids) > 1 else "Move Token to Stage")
-        layout = QVBoxLayout(dialog)
-        if len(normalized_token_ids) > 1:
-            layout.addWidget(QLabel(f"Move {len(normalized_token_ids)} selected tokens to:"))
-        stage_list = QListWidget(dialog)
-        for tier in tiers:
-            item = QListWidgetItem(tier.get("name", "Stage"))
-            item.setData(Qt.ItemDataRole.UserRole, tier.get("id"))
-            stage_list.addItem(item)
-        if stage_list.count() > 0:
-            stage_list.setCurrentRow(0)
-        reserve_checkbox = QCheckBox("Set to Reserve after moving", dialog)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dialog)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(stage_list)
-        layout.addWidget(reserve_checkbox)
-        layout.addWidget(buttons)
-        if not dialog.exec():
+        tokens_by_id = {token["id"]: token for token in self.battle_map_widget.get_dm_token_snapshot()["tokens"]}
+        tokens = [tokens_by_id[token_id] for token_id in requested_ids if token_id in tokens_by_id]
+        if not tokens:
             return
-        selected_item = stage_list.currentItem()
-        target_tier_id = selected_item.data(Qt.ItemDataRole.UserRole) if selected_item else None
-        if isinstance(target_tier_id, str) and target_tier_id:
-            if self.battle_map_widget.move_tokens_to_tier(
-                normalized_token_ids,
-                target_tier_id,
-                reserve_checkbox.isChecked(),
-            ):
-                self._sync_dm_panel_from_timeline()
-                self._request_player_battle_snapshot_refresh()
+        if self.battle_map_widget.is_animating_move:
+            QMessageBox.information(
+                self,
+                "Move to Stage",
+                "A token is currently moving. Wait for the animation to finish, then try again.",
+            )
+            return
+        dialog = MoveTokenToStageDialog(tiers, tokens, self)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            target_tier_id = dialog.selected_stage_id()
+            set_reserve = dialog.reserve_checkbox.isChecked()
+        finally:
+            dialog.deleteLater()
+
+        if not target_tier_id:
+            return
+        if self.battle_map_widget.is_animating_move:
+            QMessageBox.information(
+                self,
+                "Move to Stage",
+                "A token is currently moving. Wait for the animation to finish, then try again.",
+            )
+            return
+        if self.battle_map_widget.move_tokens_to_tier(
+            [token["id"] for token in tokens], target_tier_id, set_reserve
+        ):
+            self._sync_dm_panel_from_timeline()
+            self._request_player_battle_snapshot_refresh()
 
     @pyqtSlot(str)
     def _handle_dm_movement_count_mode_changed(self, mode: str):
@@ -1564,53 +1968,61 @@ class MainWindow(QMainWindow):
             self.battle_map_widget.set_difficult_terrain_tool_enabled(enabled)
 
     def _resolve_dm_overrides_on_session_end(self) -> bool:
-        if not self.timeline_editor or not self.timeline_editor.has_dm_runtime_overrides():
+        timeline = self.timeline_editor
+        if not timeline:
+            return True
+        summary = timeline.summarize_dm_runtime_overrides()
+        if not summary["has_any_runtime_state"]:
             return True
 
-        choice = QMessageBox.question(
-            self,
-            "DM Session Overrides",
-            "Overwrite campaign with clip-level DM changes before ending the presentation session?\n\n"
-            "Yes: apply clip-level changes and save project\n"
-            "No: discard DM session overrides\n"
-            "Cancel: keep the session running",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Yes,
-        )
-        if choice == QMessageBox.StandardButton.Cancel:
-            return False
-        if choice == QMessageBox.StandardButton.No:
-            self.timeline_editor.reset_dm_runtime_state()
-            self.dm_runtime_state = self.timeline_editor.get_dm_runtime_state()
-            self._sync_dm_panel_from_timeline()
-            return True
+        if summary["changed_clip_count"] or summary["skip_range_count"]:
+            dialog = EndSessionOverridesDialog(summary, self)
+            try:
+                choice = dialog.exec()
+            finally:
+                dialog.deleteLater()
+            if choice == EndSessionOverridesDialog.APPLY:
+                confirm = QMessageBox.question(
+                    self,
+                    "Confirm Overwrite",
+                    "This writes clip-level DM changes into the campaign data and saves the project. Continue?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if confirm != QMessageBox.StandardButton.Yes:
+                    return False
 
-        confirm = QMessageBox.question(
-            self,
-            "Confirm Overwrite",
-            "This writes clip-level DM changes into the campaign data and saves the project. Continue?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if confirm != QMessageBox.StandardButton.Yes:
-            return False
+                snapshot = timeline.snapshot_authored_and_runtime_state()
+                was_modified = self.project_modified
+                save_ok = False
+                try:
+                    timeline.apply_dm_runtime_to_timeline()
+                    self.mark_project_as_modified(True)
+                    save_ok = bool(
+                        self._perform_save(self.current_project_path)
+                        if self.current_project_path else self.save_project_as()
+                    )
+                except Exception as exc:
+                    save_ok = False
+                    traceback.print_exc()
+                    QMessageBox.critical(
+                        self,
+                        "Save Error",
+                        f"Could not save campaign changes.\nError: {exc}",
+                    )
+                finally:
+                    if not save_ok:
+                        timeline.restore_authored_and_runtime_state(snapshot)
+                        self.mark_project_as_modified(was_modified)
+                        self.dm_runtime_state = timeline.get_dm_runtime_state()
+                        self._sync_dm_panel_from_timeline()
+                if not save_ok:
+                    return False
+            elif choice != EndSessionOverridesDialog.DISCARD:
+                return False
 
-        apply_result = self.timeline_editor.apply_dm_runtime_to_timeline()
-        fields_updated = int(apply_result.get("fields_updated", 0))
-        if fields_updated > 0:
-            self.mark_project_as_modified(True)
-
-        save_ok = True
-        if fields_updated > 0:
-            if self.current_project_path:
-                save_ok = self._perform_save(self.current_project_path)
-            else:
-                save_ok = self.save_project_as()
-        if not save_ok:
-            return False
-
-        self.timeline_editor.reset_dm_runtime_state()
-        self.dm_runtime_state = self.timeline_editor.get_dm_runtime_state()
+        timeline.reset_dm_runtime_state()
+        self.dm_runtime_state = timeline.get_dm_runtime_state()
         self._sync_dm_panel_from_timeline()
         return True
 
@@ -1622,25 +2034,31 @@ class MainWindow(QMainWindow):
             self.manage_profiles_action.setEnabled(True)
         if self.asset_bin:
             self.asset_bin.setEnabled(editing_enabled)
-        if self.clip_start_time_input_mw:
-            self.clip_start_time_input_mw.setEnabled(editing_enabled)
-        if self.clip_duration_input_mw:
-            duration_enabled = editing_enabled
-            if editing_enabled and self.timeline_editor:
-                selected_clip_data = self.timeline_editor.get_selected_clip_data()
-                if isinstance(selected_clip_data, dict) and selected_clip_data.get("track") == "Battle":
-                    duration_enabled = False
-            self.clip_duration_input_mw.setEnabled(duration_enabled)
-        if self.delete_clip_action:
-            has_clip_selection = bool(self.timeline_editor and self.timeline_editor.get_selected_clip_data())
-            self.delete_clip_action.setEnabled(editing_enabled and has_clip_selection)
-            if self.delete_selected_clip_button:
-                self.delete_selected_clip_button.setEnabled(editing_enabled and has_clip_selection)
-        if self.insert_encounter_action:
-            can_insert_encounter = editing_enabled and bool(self.timeline_editor and not self.timeline_editor.is_playing)
-            self.insert_encounter_action.setEnabled(can_insert_encounter)
+        if self.timeline_editor:
+            self.timeline_editor.set_authored_editing_enabled(editing_enabled)
+        self._update_clip_inspector_controls()
+        self.presentation_button.setText("Start Presentation" if editing_enabled else "End Presentation")
+        self.presentation_button.set_variant("primary" if editing_enabled else "destructive")
+        self.presentation_button.icon_name = "play" if editing_enabled else "stop"
+        self._update_workbench_mode()
 
+    def _update_workbench_mode(self):
+        self.presentation_widget.setAccessibleName(
+            "Presentation Session" if self.is_presentation_session_active else "Campaign Editing"
+        )
         self._update_presentation_button_states()
+
+    def _update_clip_inspector_controls(self):
+        clip = self.timeline_editor.get_selected_clip_data() if self.timeline_editor else None
+        editable = (clip is not None and self.timeline_editor.authored_editing_enabled
+                    and not self.timeline_editor.is_playing)
+        is_battle = clip is not None and clip["track"] == "Battle"
+        self.clip_start_time_input_mw.setEnabled(editable)
+        self.clip_duration_input_mw.setEnabled(editable and not is_battle)
+        self.edit_encounter_button.setVisible(is_battle)
+        self.edit_encounter_button.setEnabled(editable)
+        self.delete_clip_action.setEnabled(editable)
+        self.delete_selected_clip_button.setEnabled(editable)
 
     def _refresh_player_view_for_current_mode(self):
         if not self.is_presentation_session_active or not self.player_view_window:
@@ -1667,18 +2085,25 @@ class MainWindow(QMainWindow):
         if not self.player_battle_refresh_debounce_timer.isActive():
             self.player_battle_refresh_debounce_timer.start()
 
+    def eventFilter(self, watched, event):
+        if watched is self.player_view_window and event.type() == QEvent.Type.Hide:
+            self.live_workspace.miniature.show_frame(None, "Presentation inactive")
+            self.player_view_window.clear_display()
+        return super().eventFilter(watched, event)
+
     def _sync_player_battle_snapshot(self):
-        if not self.is_presentation_session_active:
-            return
-        if not self.player_view_window or not self.battle_map_widget or not self.stacked_widget:
-            return
-        if self.stacked_widget.currentIndex() != BATTLE_MAP_VIEW_INDEX:
+        if (
+            not self.is_presentation_session_active
+            or not self.player_view_window
+            or not self.player_view_window.isVisible()
+            or self.stacked_widget.currentIndex() != BATTLE_MAP_VIEW_INDEX
+        ):
+            self.live_workspace.miniature.show_frame(None, "Presentation inactive")
             return
 
+        self.player_view_window.installEventFilter(self)
         target_size = self.player_view_window.get_render_size()
         if not self.player_battle_follow_dm_stage:
-            if not self.player_battle_locked_stage_id and hasattr(self.battle_map_widget, "get_current_tier_id"):
-                self.player_battle_locked_stage_id = self.battle_map_widget.get_current_tier_id()
             if self.player_battle_locked_stage_id and hasattr(self.battle_map_widget, "render_player_stage_frame"):
                 snapshot = self.battle_map_widget.render_player_stage_frame(
                     self.player_battle_locked_stage_id,
@@ -1686,10 +2111,7 @@ class MainWindow(QMainWindow):
                     preserve_aspect=bool(self.player_battle_preserve_aspect),
                 )
             else:
-                snapshot = self.battle_map_widget.render_player_cinematic_frame(
-                    target_size,
-                    preserve_aspect=bool(self.player_battle_preserve_aspect),
-                )
+                snapshot = QPixmap()
         elif self.player_battle_follow_dm_camera:
             snapshot = self.battle_map_widget.render_player_follow_camera_frame(
                 target_size,
@@ -1705,10 +2127,13 @@ class MainWindow(QMainWindow):
                 target_size,
                 preserve_aspect=bool(self.player_battle_preserve_aspect),
             )
-        if snapshot.isNull():
-            snapshot = self.battle_map_widget.grab_player_view_snapshot()
-        if not snapshot.isNull():
+
+        if snapshot and not snapshot.isNull():
             self.player_view_window.show_pixmap(snapshot, "Encounter in progress...")
+            self.live_workspace.miniature.show_frame(snapshot)
+        else:
+            self.player_view_window.clear_display("Encounter in progress...")
+            self.live_workspace.miniature.show_frame(None, "Awaiting player frame")
 
     @pyqtSlot(bool)
     def _handle_player_battle_follow_dm_camera_toggled(self, checked: bool):
@@ -1720,13 +2145,19 @@ class MainWindow(QMainWindow):
         self.player_battle_follow_dm_zoom = bool(checked)
         self._refresh_player_view_for_current_mode()
 
+    def _current_encounter_lock_key(self) -> Union[tuple[int, str], None]:
+        if not self.active_encounter_clip_id:
+            return None
+        return (self._project_load_generation, self.active_encounter_clip_id)
+
     @pyqtSlot(bool)
     def _handle_player_battle_follow_dm_stage_toggled(self, checked: bool):
         self.player_battle_follow_dm_stage = bool(checked)
-        if checked:
-            self.player_battle_locked_stage_id = None
-        elif self.battle_map_widget and hasattr(self.battle_map_widget, "get_current_tier_id"):
+        self.player_battle_locked_stage_id = None
+        self._player_battle_locked_encounter_id = None
+        if not checked and self.stacked_widget.currentIndex() == BATTLE_MAP_VIEW_INDEX:
             self.player_battle_locked_stage_id = self.battle_map_widget.get_current_tier_id()
+            self._player_battle_locked_encounter_id = self._current_encounter_lock_key()
         self._refresh_player_view_for_current_mode()
 
     @pyqtSlot(bool)
@@ -1968,7 +2399,9 @@ class MainWindow(QMainWindow):
             )
         
         # Timeline Signals
-        if self.timeline_editor: 
+        if self.timeline_editor:
+            self.timeline_resume_timer.timeout.connect(self._resume_timeline_after_encounter)
+            self.edit_encounter_button.clicked.connect(self.timeline_editor.edit_selected_encounter)
             self._connect_safe(self.timeline_editor.imageClipSelected, self.update_preview_image, "update_preview_image")
             self._connect_safe(
                 self.timeline_editor.audioClipSelected,
@@ -2008,6 +2441,11 @@ class MainWindow(QMainWindow):
                 "mark_project_as_modified",
             )
             self._connect_safe(
+                self.timeline_editor.tokenProfileModified,
+                lambda: self.mark_project_as_modified(True),
+                "mark_project_as_modified",
+            )
+            self._connect_safe(
                 self.timeline_editor.timelineModified,
                 self._sync_dm_panel_from_timeline,
                 "_sync_dm_panel_from_timeline",
@@ -2027,8 +2465,8 @@ class MainWindow(QMainWindow):
         if self.play_button and self.timeline_editor:
             self._connect_safe(
                 self.play_button.clicked,
-                self.timeline_editor.start_playback,
-                "timeline_editor.start_playback",
+                self._toggle_timeline_playback,
+                "_toggle_timeline_playback",
             )
         if self.stop_button and self.timeline_editor:
             self._connect_safe(
@@ -2044,8 +2482,6 @@ class MainWindow(QMainWindow):
                 self._handle_delete_selected_clip,
                 "_handle_delete_selected_clip",
             )
-        if self.dm_panel_button:
-            self._connect_safe(self.dm_panel_button.clicked, self._open_dm_control_panel, "_open_dm_control_panel")
         if self.insert_encounter_button:
             self._connect_safe(
                 self.insert_encounter_button.clicked,
@@ -2083,9 +2519,10 @@ class MainWindow(QMainWindow):
             )
             self._connect_safe(
                 self.battle_map_widget.tokenDataModified,
-                self._request_player_battle_snapshot_refresh,
-                "_request_player_battle_snapshot_refresh_from_token_data",
+                self._sync_player_battle_snapshot,
+                "_sync_player_battle_snapshot_from_token_data",
             )
+            self.battle_map_widget.logMessageGenerated.connect(self._request_player_battle_snapshot_refresh)
             self._connect_safe(
                 self.battle_map_widget.cameraStateChanged,
                 self._request_player_battle_snapshot_refresh,
@@ -2119,71 +2556,65 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot(str)
     def _update_hover_time(self, time_str: str):
+        current = self._update_workbench_timecode()
         if self.hover_time_label:
-            if time_str: self.hover_time_label.setText(f" Timeline Time: {time_str} ")
-            else: self.hover_time_label.setText(" Timeline Time: --:--.-- ")
+            self.hover_time_label.setText(time_str or current)
         if self.dm_control_panel and self.timeline_editor:
             self.dm_control_panel.set_playhead_time(self.timeline_editor.current_time_seconds)
 
+    def _update_workbench_timecode(self):
+        current = self.timeline_editor.format_time_precise(self.timeline_editor.current_time_seconds)
+        self.transport_timecode.setText(current)
+        return current
+
     @pyqtSlot(object) 
     def _handle_clip_selected_on_timeline_mw(self, selected_clip_widget: Union[QWidget, None]):
-        """Populates MainWindow's numeric inputs when timeline signals selection change."""
-        if selected_clip_widget and \
-           hasattr(selected_clip_widget, 'clip_data') and \
-           self.clip_start_time_input_mw and self.clip_duration_input_mw and \
-           self.clip_time_fields_container_mw and self.delete_clip_action:
-            
-            clip_data = selected_clip_widget.clip_data # type: ignore
-            
-            self.clip_start_time_input_mw.blockSignals(True)
-            self.clip_duration_input_mw.blockSignals(True)
-
-            self.clip_start_time_input_mw.setText(TimelineEditorWidget.format_time_to_mmss_hund(clip_data['start_time']))
-            
-            if clip_data['track'] == "Battle":
-                self.clip_duration_input_mw.setText("N/A")
-                self.clip_duration_input_mw.setEnabled(False)
-            else:
-                default_duration = getattr(TimelineEditorWidget, 'DEFAULT_CLIP_DURATION_SECONDS', 5.0)
-                self.clip_duration_input_mw.setText(TimelineEditorWidget.format_time_to_mmss_hund(clip_data.get('duration', default_duration)))
-                self.clip_duration_input_mw.setEnabled(True)
-            
-            self.clip_start_time_input_mw.blockSignals(False)
-            self.clip_duration_input_mw.blockSignals(False)
-
-            self.clip_time_fields_container_mw.setVisible(True)
-            self.delete_clip_action.setEnabled(not self.is_presentation_session_active)
-            if self.delete_selected_clip_button:
-                self.delete_selected_clip_button.setEnabled(not self.is_presentation_session_active)
-        elif self.clip_start_time_input_mw and self.clip_duration_input_mw and \
-             self.clip_time_fields_container_mw and self.delete_clip_action: 
-            self.clip_start_time_input_mw.clear()
-            self.clip_duration_input_mw.clear()
-            self.clip_time_fields_container_mw.setVisible(False)
-            self.delete_clip_action.setEnabled(False)
-            if self.delete_selected_clip_button:
-                self.delete_selected_clip_button.setEnabled(False)
+        clip = selected_clip_widget.clip_data if selected_clip_widget else None
+        if clip:
+            track = clip["track"]
+            name = clip.get("name") or track
+            kind = {"Image": "Image Clip", "Audio": "Audio Clip", "Battle": "Battle Encounter"}[track]
+            start = TimelineEditorWidget.format_time_to_mmss_hund(clip["start_time"])
+            duration = ("N/A" if track == "Battle" else
+                        TimelineEditorWidget.format_time_to_mmss_hund(clip["duration"]))
+        else:
+            name, kind, start, duration = "No clip selected", "No Clip Selected", "", ""
+        self.inspector_clip_name.set_full_text(name)
+        self.inspector_clip_kind.setText(kind)
+        self.inspector_clip_kind.set_kind("encounter" if clip else "authored")
+        if clip:
+            self.inspector_clip_kind.setStyleSheet(
+                f"color: {INK_ON_DARK}; background: #705C49; border: 1px solid #5F4A37;"
+                " border-radius: 8px; padding: 2px 10px;"
+            )
+        self.inspector_art.setVisible(bool(clip) and not reduced_decoration(self))
+        if clip:
+            illustration = "ink-lute.svg" if track == "Audio" else "ink-castle.svg"
+            self.inspector_art.load(str(resource_dir() / "theme" / illustration))
+            self.inspector_art.renderer().setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
+        self.clip_start_time_input_mw.setText(start)
+        self.clip_duration_input_mw.setText(duration)
+        self._update_clip_inspector_controls()
+        authored_id = clip.get("id") if clip else None
+        if authored_id != self._dm_authored_selection_id:
+            self._dm_authored_selection_id = authored_id
+            if authored_id and self.dm_control_panel and self.stacked_widget.currentIndex() == PRESENTATION_VIEW_INDEX:
+                self.dm_control_panel.set_selected_clip_id(authored_id)
         self._sync_dm_panel_from_timeline()
 
     @pyqtSlot()
     def _handle_clip_time_property_edited_mw(self):
-        """Calls timeline editor to update clip when MainWindow's inputs change."""
-        if self.timeline_editor and self.clip_start_time_input_mw and self.clip_duration_input_mw:
-            start_input_field = cast(QLineEdit, self.sender() if self.sender() == self.clip_start_time_input_mw else self.clip_start_time_input_mw)
-            duration_input_field = cast(QLineEdit, self.sender() if self.sender() == self.clip_duration_input_mw else self.clip_duration_input_mw)
-
-            if start_input_field.isModified() or duration_input_field.isModified():
-                start_str = start_input_field.text()
-                duration_str = duration_input_field.text()
-                
-                self.timeline_editor.update_selected_clip_times_from_external(start_str, duration_str)
-                
-                start_input_field.setModified(False)
-                duration_input_field.setModified(False)
-            else: 
-                start_input_field.setModified(False)
-                duration_input_field.setModified(False)
-
+        if self.is_presentation_session_active or not self.timeline_editor:
+            return
+        start = self.clip_start_time_input_mw
+        duration = self.clip_duration_input_mw
+        if not (start.isModified() or duration.isModified()):
+            return
+        self.timeline_editor.update_selected_clip_times_from_external(
+            start.text() if start.isModified() else None,
+            duration.text() if duration.isEnabled() and duration.isModified() else None,
+        )
+        self._handle_clip_selected_on_timeline_mw(self.timeline_editor.selected_clip_widget)
 
     @pyqtSlot()
     def _handle_delete_selected_clip(self):
@@ -2204,13 +2635,17 @@ class MainWindow(QMainWindow):
             if ProfileManagerDialog is None: 
                 QMessageBox.critical(self, "Error", "Profile Manager component could not be loaded.")
                 return False
-            dialog = ProfileManagerDialog(self.token_profiles, self) 
-            if hasattr(dialog, "profileEdited"):
-                dialog.profileEdited.connect(self._handle_profile_edited)
-            if hasattr(dialog, "profileDeleted"):
-                dialog.profileDeleted.connect(self._handle_profile_deleted)
-            dialog.exec()
-            if hasattr(dialog, 'profiles_modified_flag') and dialog.profiles_modified_flag:
+            dialog = ProfileManagerDialog(self.token_profiles, self)
+            try:
+                if hasattr(dialog, "profileEdited"):
+                    dialog.profileEdited.connect(self._handle_profile_edited)
+                if hasattr(dialog, "profileDeleted"):
+                    dialog.profileDeleted.connect(self._handle_profile_deleted)
+                dialog.exec()
+                modified = bool(getattr(dialog, "profiles_modified_flag", False))
+            finally:
+                dialog.deleteLater()
+            if modified:
                 self.mark_project_as_modified(True)
                 if self.battle_map_widget:
                     self.battle_map_widget.sync_tokens_from_profiles()
@@ -2382,27 +2817,31 @@ class MainWindow(QMainWindow):
         if app is not None:
             QTimer.singleShot(0, app.quit)
 
+    def _is_player_view_showing_scenes(self):
+        return (self.is_presentation_session_active and self.player_view_window is not None
+                and self.stacked_widget.currentIndex() != BATTLE_MAP_VIEW_INDEX)
+
     @pyqtSlot(str)
     def update_preview_image(self, image_path: str):
         if not self.preview_label: return
         if not image_path or not os.path.exists(image_path):
-            self.preview_label.setText(f"Error: Image not found\n{os.path.basename(image_path)}")
-            self.preview_label.setPixmap(QPixmap())
-            if self.is_presentation_session_active and self.player_view_window:
+            name = os.path.basename(image_path) if image_path else ""
+            self.preview_label.setToolTip(name or "No scene selected")
+            self.preview_label.show_message(f"Error: Image not found\n{name}")
+            if self._is_player_view_showing_scenes():
                 self.player_view_window.clear_display("No active scene")
             return
         pixmap = QPixmap(image_path)
         if pixmap.isNull():
-            self.preview_label.setText(f"Error: Could not load image\n{os.path.basename(image_path)}")
-            self.preview_label.setPixmap(QPixmap())
+            self.preview_label.setToolTip(os.path.basename(image_path))
+            self.preview_label.show_message(f"Error: Could not load image\n{os.path.basename(image_path)}")
             print(f"Error loading image for preview: {image_path}")
-            if self.is_presentation_session_active and self.player_view_window:
+            if self._is_player_view_showing_scenes():
                 self.player_view_window.clear_display("Unable to load scene")
             return
-        scaled_pixmap = pixmap.scaled(self.preview_label.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        self.preview_label.setPixmap(scaled_pixmap)
-        self.preview_label.setText("")
-        if self.is_presentation_session_active and self.player_view_window:
+        self.preview_label.setToolTip(os.path.basename(image_path))
+        self.preview_label.show_scene(pixmap)
+        if self._is_player_view_showing_scenes():
             self.player_view_window.show_image_path(image_path)
 
     @pyqtSlot(str)
@@ -2427,7 +2866,9 @@ class MainWindow(QMainWindow):
                 print("Warning (play_audio_clip): Music channel busy. Stopping current music to play new clip.")
                 pygame.mixer.music.stop()
                 pygame.mixer.music.unload()
-            pygame.mixer.music.load(audio_path)
+            from core.audio_waveform import audio_mixer_lock
+            with audio_mixer_lock():
+                pygame.mixer.music.load(audio_path)
             print(f"Playing audio via play_audio_clip: {os.path.basename(audio_path)}")
             pygame.mixer.music.play()
         except Exception as e:
@@ -2454,9 +2895,9 @@ class MainWindow(QMainWindow):
     def clear_image_preview(self):
         if self.preview_label:
             print("Clearing image preview.")
-            self.preview_label.setText("Preview") # Reset to default text
-            self.preview_label.setPixmap(QPixmap())
-            if self.is_presentation_session_active and self.player_view_window:
+            self.preview_label.setToolTip("No scene selected")
+            self.preview_label.show_message(PREVIEW_PROMPT)
+            if self._is_player_view_showing_scenes():
                 self.player_view_window.clear_display("Waiting for scene...")
 
     @pyqtSlot()
@@ -2470,19 +2911,30 @@ class MainWindow(QMainWindow):
             self.timeline_editor.go_to_next_scene()
 
     @pyqtSlot()
+    def _toggle_timeline_playback(self):
+        if self.timeline_editor.is_playing:
+            self.timeline_editor.pause_playback()
+        else:
+            self.timeline_editor.start_playback()
+
+    @pyqtSlot()
     def _update_presentation_button_states(self):
         if not self.timeline_editor or not self.play_button or \
            not self.next_scene_button or not self.insert_encounter_button or not self.stop_button:
             return
+        self._update_clip_inspector_controls()
         is_playing_timeline = self.timeline_editor.is_playing
         can_play_or_step = not is_playing_timeline
         
-        self.play_button.setEnabled(can_play_or_step)
+        self.play_button.setText("Pause" if is_playing_timeline else "Play")
+        # The shared pool has a play glyph. The Pause label conveys the active action.
+        self.play_button.icon_name = None if is_playing_timeline else "play"
+        self._update_workbench_timecode()
         self.next_scene_button.setEnabled(can_play_or_step)
         self.insert_encounter_button.setEnabled(can_play_or_step and not self.is_presentation_session_active) 
         if self.insert_encounter_action:
             self.insert_encounter_action.setEnabled(can_play_or_step and not self.is_presentation_session_active)
-        self.stop_button.setEnabled(is_playing_timeline)
+        self.stop_button.setEnabled(is_playing_timeline or self.timeline_editor.is_paused)
         if self.dm_panel_button:
             self.dm_panel_button.setEnabled(True)
         if self.open_dm_panel_action:
@@ -2638,6 +3090,27 @@ class MainWindow(QMainWindow):
         elif reply == QMessageBox.StandardButton.Cancel: return False
         return True
 
+    def _reset_live_battle_for_project_change(self) -> None:
+        self.timeline_resume_timer.stop()
+        self.player_battle_sync_timer.stop()
+        self.player_battle_refresh_debounce_timer.stop()
+        if self.initiative_manager_dialog and self.initiative_manager_dialog.isVisible():
+            self.initiative_manager_dialog.close()
+        self._sync_full_manual_action(False)
+        if self.battle_map_widget:
+            self.battle_map_widget.clear_live_encounter()
+        self._project_load_generation += 1
+        self.active_encounter_clip_id = None
+        self.player_battle_locked_stage_id = None
+        self._player_battle_locked_encounter_id = None
+        if self.stacked_widget and self.stacked_widget.currentIndex() != PRESENTATION_VIEW_INDEX:
+            self.stacked_widget.setCurrentIndex(PRESENTATION_VIEW_INDEX)
+        self.clear_image_preview()
+        if self.live_workspace is not None:
+            self.live_workspace.miniature.show_frame(None, "Presentation inactive")
+        if self.player_view_window is not None:
+            self.player_view_window.clear_display("Waiting for scene...")
+
     @pyqtSlot()
     def new_project(self):
         if not self._confirm_discard_changes(): return
@@ -2655,17 +3128,12 @@ class MainWindow(QMainWindow):
         self.dm_runtime_state = {"clip_overrides": {}, "skip_ranges": [], "meta": {}}
         self.token_profiles.clear()
         self.encounter_runtime_by_clip_id.clear()
-        self.active_encounter_clip_id = None
         self.current_project_path = None
         self.mark_project_as_modified(False)
         self._set_initial_window_title()
-        self.clear_image_preview()
-        
-        if self.stacked_widget and self.stacked_widget.currentIndex() != PRESENTATION_VIEW_INDEX:
-            self.stacked_widget.setCurrentIndex(PRESENTATION_VIEW_INDEX)
+        self._reset_live_battle_for_project_change()
         self._update_presentation_button_states()
         
-        if self.clip_time_fields_container_mw: self.clip_time_fields_container_mw.setVisible(False)
         if self.delete_clip_action: self.delete_clip_action.setEnabled(False)
         if self.delete_selected_clip_button: self.delete_selected_clip_button.setEnabled(False)
         self._sync_dm_panel_from_timeline()
@@ -2733,6 +3201,41 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Save Error", error_msg)
             return False
 
+    @staticmethod
+    def _is_valid_loaded_timeline_clip(item: Any) -> bool:
+        if not isinstance(item, dict):
+            return False
+        track = item.get("track")
+        if not isinstance(track, str) or not track.strip():
+            return False
+        if "start_time" in item:
+            start_time = item["start_time"]
+            if (
+                isinstance(start_time, bool)
+                or not isinstance(start_time, (int, float))
+                or not math.isfinite(float(start_time))
+            ):
+                return False
+        if "duration" in item and item["duration"] is not None:
+            duration = item["duration"]
+            if (
+                isinstance(duration, bool)
+                or not isinstance(duration, (int, float))
+                or not math.isfinite(float(duration))
+            ):
+                return False
+        for str_key in ("id", "name", "path_or_name"):
+            if str_key in item and not isinstance(item[str_key], str):
+                return False
+        if "path" in item:
+            path_value = item["path"]
+            if track in ("Image", "Audio"):
+                if not isinstance(path_value, str):
+                    return False
+            elif path_value is not None and not isinstance(path_value, str):
+                return False
+        return True
+
     @pyqtSlot()
     def load_project(self):
         if not self._confirm_discard_changes(): return
@@ -2746,16 +3249,6 @@ class MainWindow(QMainWindow):
                 return
 
             print(f"Loading project from: {fileName}")
-            if self.battle_music_is_playing: # Stop any battle music from current project
-                if self._is_mixer_ready():
-                    pygame.mixer.music.stop()
-                else:
-                    self._show_audio_unavailable_warning_once("loading a project")
-                self.battle_music_is_playing = False
-            self.stop_audio_playback() # Stop any timeline audio
-            self.encounter_runtime_by_clip_id.clear()
-            self.active_encounter_clip_id = None
-
             previous_loaded_temp_dir = self._loaded_project_temp_dir
             new_loaded_temp_dir = None
             load_committed = False
@@ -2763,54 +3256,79 @@ class MainWindow(QMainWindow):
                 loaded_project = load_project_file(fileName)
                 project_data = loaded_project.project_data
                 new_loaded_temp_dir = loaded_project.extracted_dir
-                
+                if not isinstance(project_data, dict):
+                    raise ValueError("Project payload must be a JSON object.")
+
+                assets_data = project_data.get("assets", {})
+                if not isinstance(assets_data, dict):
+                    raise ValueError("Project assets field must be an object.")
+                loaded_profiles = project_data.get("token_profiles", {})
+                if not isinstance(loaded_profiles, dict):
+                    raise ValueError("Project token_profiles field must be an object.")
+                # Reject invalid profile values before disturbing the open campaign.
+                try:
+                    project_data["token_profiles"] = self._migrate_token_profiles(loaded_profiles)
+                except (ValueError, TypeError, OverflowError) as exc:
+                    raise ValueError("Invalid numeric value in token profiles.") from exc
+                timeline_data = project_data.get("timeline", [])
+                if not isinstance(timeline_data, list) or not all(
+                    self._is_valid_loaded_timeline_clip(item) for item in timeline_data
+                ):
+                    raise ValueError("Project timeline field contains an invalid clip entry.")
+                loaded_runtime_raw = project_data.get("encounter_runtime", {})
+                if not isinstance(loaded_runtime_raw, dict):
+                    raise ValueError("Project encounter_runtime field must be an object.")
+
+                loaded_runtime = self._load_encounter_runtime_map(loaded_runtime_raw)
+                battle_clip_ids = self._collect_battle_clip_ids(timeline_data)
+                pruned_runtime = self._prune_runtime_for_existing_clips(
+                    loaded_runtime,
+                    battle_clip_ids,
+                )
+
                 loaded_version = project_data.get("version", "0.0")
                 print(f"Loading project version: {loaded_version}")
-                
+
+                if self.battle_music_is_playing: # Stop any battle music from current project
+                    if self._is_mixer_ready():
+                        pygame.mixer.music.stop()
+                    else:
+                        self._show_audio_unavailable_warning_once("loading a project")
+                    self.battle_music_is_playing = False
+                self.stop_audio_playback() # Stop any timeline audio
+                self.encounter_runtime_by_clip_id.clear()
+                self.active_encounter_clip_id = None
+
                 print("Clearing current state...")
                 self.asset_bin.clear_assets()
                 self.timeline_editor.clear_timeline()
                 self.token_profiles.clear()
                 
                 print("Loading assets...")
-                assets_data = project_data.get("assets", {})
                 self.asset_bin.load_assets_from_data(assets_data)
                 repaired_refs = self._repair_loaded_project_asset_references(project_data)
                 if repaired_refs > 0:
                     print(f"Repaired {repaired_refs} loaded project asset reference(s).")
 
-                loaded_profiles = project_data.get("token_profiles", {})
-                self.token_profiles.update(self._migrate_token_profiles(loaded_profiles))
+                repaired_profiles = project_data.get("token_profiles", {})
+                self.token_profiles.update(repaired_profiles)
                 print(f"Loaded {len(self.token_profiles)} token profiles.")
 
                 self._ensure_token_profiles_for_assets()
                 print("Assets loaded.")
                 
                 print("Loading timeline clips...")
-                timeline_data = project_data.get("timeline", [])
                 self.timeline_editor.load_timeline_from_data(timeline_data)
                 print("Timeline clips loaded.")
                 self.dm_runtime_state = self.timeline_editor.get_dm_runtime_state()
 
-                loaded_runtime_raw = project_data.get("encounter_runtime", {})
-                loaded_runtime = self._load_encounter_runtime_map(loaded_runtime_raw)
-                battle_clip_ids = self._collect_battle_clip_ids(timeline_data)
-                self.encounter_runtime_by_clip_id = self._prune_runtime_for_existing_clips(
-                    loaded_runtime,
-                    battle_clip_ids
-                )
-                self.active_encounter_clip_id = None
-                
+                self.encounter_runtime_by_clip_id = pruned_runtime
                 self.current_project_path = fileName
                 self.mark_project_as_modified(False)
                 self.setWindowTitle(f"D&D Campaign Presenter - {os.path.basename(fileName)}")
-                self.clear_image_preview()
-                
-                if self.stacked_widget and self.stacked_widget.currentIndex() != PRESENTATION_VIEW_INDEX:
-                    self.stacked_widget.setCurrentIndex(PRESENTATION_VIEW_INDEX)
+                self._reset_live_battle_for_project_change()
                 self._update_presentation_button_states()
 
-                if self.clip_time_fields_container_mw: self.clip_time_fields_container_mw.setVisible(False)
                 if self.delete_clip_action: self.delete_clip_action.setEnabled(False)
                 if self.delete_selected_clip_button: self.delete_selected_clip_button.setEnabled(False)
                 self._sync_dm_panel_from_timeline()
@@ -2972,6 +3490,7 @@ class MainWindow(QMainWindow):
             print("Error: MainWindow.start_encounter - Core components missing.")
             return
         
+        self.timeline_resume_timer.stop()
         encounter_name = clip_data.get('name', 'Unnamed Encounter')
         battle_clip_uid = clip_data.get('id') # For logging or future use if needed here
         print(f"MainWindow.start_encounter: Switching to Encounter View: '{encounter_name}' (UID: {battle_clip_uid})")
@@ -3013,8 +3532,18 @@ class MainWindow(QMainWindow):
                 except Exception as e:
                     print(f"Warning: Failed to restore runtime state for clip '{self.active_encounter_clip_id}': {e}")
                     traceback.print_exc()
+        lock_key = self._current_encounter_lock_key()
+        if not self.player_battle_follow_dm_stage and (
+            lock_key is None
+            or self._player_battle_locked_encounter_id != lock_key
+            or self.player_battle_locked_stage_id is None
+        ):
+            self.player_battle_locked_stage_id = self.battle_map_widget.get_current_tier_id()
+            self._player_battle_locked_encounter_id = lock_key
+
         self.stacked_widget.setCurrentIndex(BATTLE_MAP_VIEW_INDEX)
         self._sync_full_manual_action(self.battle_map_widget.is_full_manual_mode_enabled())
+        self.live_workspace.refresh_manual()
         QTimer.singleShot(0, self.battle_map_widget.fit_view_to_map)
         QTimer.singleShot(60, self.battle_map_widget.fit_view_to_map)
         self.battle_map_widget.setFocus()
@@ -3054,8 +3583,10 @@ class MainWindow(QMainWindow):
                 self._active_battle_music_path = None
             else:
                 try:
+                    from core.audio_waveform import audio_mixer_lock
                     print(f"MainWindow.start_encounter: Attempting to play battle music: {battle_music_path}")
-                    pygame.mixer.music.load(battle_music_path)
+                    with audio_mixer_lock():
+                        pygame.mixer.music.load(battle_music_path)
                     pygame.mixer.music.set_volume(battle_music_volume)
                     pygame.mixer.music.play(loops=-1 if battle_music_loop else 0, fade_ms=1000)
                     self.battle_music_is_playing = True
@@ -3081,6 +3612,14 @@ class MainWindow(QMainWindow):
         # --- End of New Battle Music Logic ---
         
         # self.update_window_title() # Consider if title needs update for encounter mode
+
+    def _resume_timeline_after_encounter(self):
+        if (
+            self.stacked_widget.currentIndex() != BATTLE_MAP_VIEW_INDEX
+            and self.active_encounter_clip_id is None
+            and not self.battle_map_widget.get_combat_status()[0]
+        ):
+            self.timeline_editor.start_playback()
 
     # MODIFIED METHOD end_encounter
     @pyqtSlot()
@@ -3135,7 +3674,7 @@ class MainWindow(QMainWindow):
                     timeline.set_playhead_position(timeline.current_time_seconds)
 
                 # Increased delay for smoother transition and fadeout
-                QTimer.singleShot(200, timeline.start_playback) 
+                self.timeline_resume_timer.start()
                 self.was_timeline_playing_before_battle = False # Reset flag
             else:
                 print("MainWindow.end_encounter: Manual play mode was active. Playback remains paused.")
@@ -3154,26 +3693,58 @@ class MainWindow(QMainWindow):
         self.active_encounter_clip_id = None
 
     def closeEvent(self, event):
-        if self.battle_music_is_playing: # Ensure battle music is stopped on close
-            if self._is_mixer_ready():
-                pygame.mixer.music.stop()
-            self.battle_music_is_playing = False
-        self.stop_audio_playback() # Stop any timeline audio
-
-        if self.project_modified and not self._closing_for_update:
-            reply = QMessageBox.question(self, 'Unsaved Changes',
-                                         'You have unsaved changes. Do you want to save before exiting?',
-                                         QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
-                                         QMessageBox.StandardButton.Cancel) # Default to Cancel
-            if reply == QMessageBox.StandardButton.Save:
-                if self.save_project(): event.accept()
-                else: event.ignore() 
-            elif reply == QMessageBox.StandardButton.Cancel: event.ignore()
-            else: event.accept() 
+        if not self._closing_for_update:
+            pre_close_snapshot = (
+                self.timeline_editor.snapshot_authored_and_runtime_state()
+                if self.timeline_editor is not None
+                else None
+            )
+            pre_close_modified = self.project_modified
+            if not self._resolve_dm_overrides_on_session_end():
+                event.ignore()
+                return
+            if self.project_modified:
+                reply = QMessageBox.question(
+                    self,
+                    'Unsaved Changes',
+                    'You have unsaved changes. Do you want to save before exiting?',
+                    QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if reply == QMessageBox.StandardButton.Save:
+                    if self.save_project():
+                        event.accept()
+                    else:
+                        if pre_close_snapshot is not None and self.timeline_editor is not None:
+                            self.timeline_editor.restore_authored_and_runtime_state(pre_close_snapshot)
+                            self.mark_project_as_modified(pre_close_modified)
+                            self.dm_runtime_state = self.timeline_editor.get_dm_runtime_state()
+                            self._sync_dm_panel_from_timeline()
+                        event.ignore()
+                elif reply == QMessageBox.StandardButton.Cancel:
+                    if pre_close_snapshot is not None and self.timeline_editor is not None:
+                        self.timeline_editor.restore_authored_and_runtime_state(pre_close_snapshot)
+                        self.mark_project_as_modified(pre_close_modified)
+                        self.dm_runtime_state = self.timeline_editor.get_dm_runtime_state()
+                        self._sync_dm_panel_from_timeline()
+                    event.ignore()
+                else:
+                    event.accept()
+            else:
+                event.accept()
         else:
             event.accept()
 
         if event.isAccepted():
+            self.timeline_resume_timer.stop()
+            self.player_battle_sync_timer.stop()
+            self.player_battle_refresh_debounce_timer.stop()
+            self.timeline_editor.handle_manual_stop()
+            self.stop_audio_playback()
+            self.battle_music_is_playing = False
+            self.is_presentation_session_active = False
+            if self.player_view_window is not None:
+                self.player_view_window.close()
             if (
                 self._startup_update_check_thread is not None
                 and self._startup_update_check_thread.isRunning()
@@ -3187,7 +3758,9 @@ class MainWindow(QMainWindow):
                 detach_running_thread(thread)
             save_window_geometry(self, "main_window")
             if self.dm_control_panel:
-                save_window_geometry(self.dm_control_panel, "dm_control_panel")
+                self.dm_control_panel.close()
+            from core.audio_waveform import shutdown_waveform_loader
+            shutdown_waveform_loader()
             self._cleanup_loaded_project_temp_dir()
             print("Application closing. Quitting Pygame mixer.")
             if self._is_mixer_ready(): pygame.mixer.quit()

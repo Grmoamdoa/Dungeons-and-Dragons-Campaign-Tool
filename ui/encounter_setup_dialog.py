@@ -1,26 +1,23 @@
 # ui/encounter_setup_dialog.py
 import os
-import sys
-import json
-import traceback 
-import math # For math.floor
+import math
+import traceback
 from functools import partial
+from uuid import uuid4
 from typing import Union, TYPE_CHECKING, List, Dict, Tuple, Optional, Callable
 
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QGroupBox,
-    QLabel, QPushButton, QWidget, QSpinBox, QCheckBox, QFileDialog,
-    QDialogButtonBox, QApplication, QSizePolicy,
-    QListWidget, QListWidgetItem, QMenu, QMessageBox, QSpacerItem, QStyle,
-    QScrollArea, QComboBox, QColorDialog, QLineEdit
+    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QPushButton, QWidget,
+    QSpinBox, QFileDialog, QSizePolicy, QListWidget, QListWidgetItem, QMessageBox,
+    QScrollArea, QComboBox, QColorDialog, QLineEdit, QTabBar, QStyle, QGridLayout, QFrame, QToolButton, QToolTip, QBoxLayout
 )
 from PyQt6.QtGui import (
     QPixmap, QPainter, QPen, QColor, QPaintEvent, QIcon, QDrag, QMouseEvent,
-    QAction, QCursor, QDragEnterEvent, QDropEvent, QDragMoveEvent, QDragLeaveEvent, QWheelEvent, QResizeEvent
+    QDragLeaveEvent, QWheelEvent, QResizeEvent, QPainterPath
 )
 from PyQt6.QtCore import (
     Qt, QSize, pyqtSlot, QRect, QRectF, QMimeData, pyqtSignal, QPoint, QPointF,
-    QByteArray
+    QByteArray, QSignalBlocker
 )
 
 # --- Constants and Import handling ---
@@ -42,23 +39,26 @@ COMBAT_PARTICIPATION_RESERVE = "reserve"
 try:
     MAX_GRID_OFFSET = 500 
     from .battle_map_widget import (
-        DEFAULT_MAP_PATH, DEFAULT_TOKEN_MAX_HP, DEFAULT_TOKEN_SPEED_FT,
+        DEFAULT_MAP_PATH,
         ALL_FOG_TEXTURE_PATH,
         DEFAULT_FOG_COLOR, DEFAULT_FOG_MODE, FOG_MODE_ALL, FOG_MODE_HIDE_TOKEN,
         FOG_MODE_LABELS, DEFAULT_DIFFICULT_TERRAIN_COLOR, BattleMapWidget,
     )
-    from .asset_bin import ASSET_PATH_MIME_TYPE, TOKEN_EXTENSIONS, AUDIO_EXTENSIONS, AssetBinWidget 
+    from .asset_bin import (
+        ASSET_PATH_MIME_TYPE, TOKEN_EXTENSIONS, AUDIO_EXTENSIONS, AssetBinWidget, AssetThumbnailDelegate, _has_token_marker,
+    )
 except ImportError as e:
     print(f"Warning: EncounterSetupDialog could not import dependencies: {e}")
     MAX_GRID_OFFSET = 500; DEFAULT_MAP_PATH = ""; ASSET_PATH_MIME_TYPE = "application/x-dnd-asset-path"; TOKEN_EXTENSIONS = ['.png', '.gif', '.webp']
     AUDIO_EXTENSIONS = ['.mp3', '.ogg', '.wav', '.flac']
-    DEFAULT_TOKEN_MAX_HP = 10; DEFAULT_TOKEN_SPEED_FT = 30
     ALL_FOG_TEXTURE_PATH = ""; DEFAULT_FOG_COLOR = "#8f9297"; DEFAULT_FOG_MODE = "hide_token"; FOG_MODE_HIDE_TOKEN = "hide_token"; FOG_MODE_ALL = "all"
     DEFAULT_DIFFICULT_TERRAIN_COLOR = "#7a6f57"
     FOG_MODE_LABELS = {FOG_MODE_HIDE_TOKEN: "Hide Token", FOG_MODE_ALL: "All"}
     BattleMapWidget = None
     if TYPE_CHECKING: AssetBinWidget = QWidget 
     else: AssetBinWidget = type("AssetBinWidget", (QWidget,), {})
+    def _has_token_marker(file_stem):
+        return False
 
 try:
     from .token_profile_editor_dialog import TokenProfileEditorDialog
@@ -75,178 +75,201 @@ from .token_footprint_utils import (
     get_footprint_dimensions,
     normalize_visual_fit_mode,
 )
+from .theme import (
+    apply_v13_theme, build_themed_message_box, BrassCheckBox, EnamelButton,
+    ForestBaizeTray, LeatherFrame, ParchmentCard, StyledMenu, WalnutFrame, BrassDivider,
+)
+from .theme import tokens as theme_tokens
+from .theme.campaign_title import CampaignTitle
+from .theme.widgets import LedgerSheet
+from .theme.volume_dial import VolumeDial
 from .window_geometry import install_dialog_geometry_persistence
 
 
-# --- Custom DraggableTokenListWidget Class ---
-class DraggableTokenListWidget(QListWidget):
-    def __init__(self, parent: Optional[QWidget] = None):
+def _asset_mime_path(mime):
+    if mime.hasFormat(ASSET_PATH_MIME_TYPE):
+        return bytes(mime.data(ASSET_PATH_MIME_TYPE)).decode("utf-8", errors="replace")
+    return ""
+
+
+def _drop_paths(mime):
+    # Qt file URLs use forward slashes even on Windows. Match Asset Bin keys.
+    for path in (_asset_mime_path(mime), *(url.toLocalFile() for url in mime.urls())):
+        if path:
+            yield os.path.normpath(path)
+
+
+def _map_drop_path(mime):
+    return next((path for path in _drop_paths(mime)
+                 if os.path.splitext(path)[1].lower() in MAP_IMAGE_EXTENSIONS
+                 and os.path.isfile(path)), "")
+
+
+class _ActivationList(QListWidget):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            item = self.currentItem()
+            if item is not None:
+                self.itemActivated.emit(item)
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+
+class _AssetTray(_ActivationList):
+    def __init__(self, icon_size, grid_size, parent=None):
         super().__init__(parent)
-        self.setDragEnabled(True)
-        self.setAcceptDrops(False) 
-        self.setDropIndicatorShown(False)
-        self.setViewMode(QListWidget.ViewMode.IconMode)
-        self.setIconSize(PREVIEW_TOKEN_DISPLAY_SIZE) # Use shared constant
-        self.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.setSpacing(5) 
-
-    def startDrag(self, supportedActions: Qt.DropAction): 
-        items = self.selectedItems()
-        if not items: return
-        
-        item = items[0] 
-        asset_path = item.data(Qt.ItemDataRole.UserRole) 
-        
-        if not (asset_path and isinstance(asset_path, str)): return
-
-        mime_data = QMimeData()
-        mime_data.setData(ASSET_PATH_MIME_TYPE, QByteArray(asset_path.encode('utf-8')))
-        
-        drag = QDrag(self)
-        drag.setMimeData(mime_data)
-        
-        icon = item.icon()
-        if not icon.isNull():
-            pixmap = icon.pixmap(self.iconSize()) # Uses PREVIEW_TOKEN_DISPLAY_SIZE
-            if not pixmap.isNull():
-                drag.setPixmap(pixmap)
-                drag.setHotSpot(QPoint(pixmap.width() // 2, pixmap.height() // 2))
-        
-        result = drag.exec(Qt.DropAction.CopyAction, Qt.DropAction.CopyAction) 
-        # No super().startDrag() needed as we handled it.
-
-
-class DraggableMapImageListWidget(QListWidget):
-    def __init__(self, parent: Optional[QWidget] = None):
-        super().__init__(parent)
-        self.setDragEnabled(True)
         self.setAcceptDrops(False)
-        self.setDropIndicatorShown(False)
         self.setViewMode(QListWidget.ViewMode.IconMode)
-        self.setIconSize(PREVIEW_MAP_DISPLAY_SIZE)
+        self.setMovement(QListWidget.Movement.Static)
+        self.setDragEnabled(True)
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.setSpacing(5)
+        self.setIconSize(icon_size)
+        self._base_grid = grid_size
+        self.setGridSize(grid_size)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.setMinimumSize(grid_size.width() + 20, 90)
+        self.setFixedHeight(98)
+        self.setMouseTracking(True)
+        self.setStyleSheet(
+            f"QListWidget {{ background: transparent; border: none; color: {theme_tokens.INK_ON_DARK}; }}"
+            "QListWidget::item { background: transparent; border: 2px solid transparent;"
+            "border-radius: 4px; padding: 1px 4px; }"
+            f"QListWidget::item:hover:!selected, QListWidget::item:focus {{ background: transparent; "
+            f"border-color: {theme_tokens.BRASS_BRIGHT}; color: {theme_tokens.INK_ON_DARK}; }}"
+            f"QListWidget::item:selected {{ background: {theme_tokens.ENAMEL_RAMPS['primary'].default[1]}; "
+            f"border-color: {theme_tokens.ICON_EMERALD_ON_DARK}; color: {theme_tokens.INK_ON_DARK}; }}"
+            f"QListWidget::item:selected:focus {{ border-color: {theme_tokens.FOCUS_ON_DARK}; }}"
+        )
+        self.viewport().setAutoFillBackground(False)
 
-    def startDrag(self, supportedActions: Qt.DropAction):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Reserve the scroll gutter before Qt lays out the icon rows. Otherwise
+        # adding a scrollbar can wrap the final card and trigger another resize.
+        gutter = self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, self)
+        available = self.width() - 2 * self.frameWidth() - gutter - 4
+        columns = max(1, available // self._base_grid.width())
+        cell = QSize(available // columns, self._base_grid.height())
+        if available > 0 and cell != self.gridSize():
+            self.setGridSize(cell)
+
+    def startDrag(self, supportedActions):
         items = self.selectedItems()
         if not items:
             return
-
         item = items[0]
-        asset_path = item.data(Qt.ItemDataRole.UserRole)
-        if not (asset_path and isinstance(asset_path, str)):
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if not path:
             return
-
-        mime_data = QMimeData()
-        mime_data.setData(ASSET_PATH_MIME_TYPE, QByteArray(asset_path.encode('utf-8')))
-
+        mime = QMimeData()
+        mime.setData(ASSET_PATH_MIME_TYPE, QByteArray(path.encode("utf-8")))
         drag = QDrag(self)
-        drag.setMimeData(mime_data)
-
-        icon = item.icon()
-        if not icon.isNull():
-            pixmap = icon.pixmap(self.iconSize())
-            if not pixmap.isNull():
-                drag.setPixmap(pixmap)
-                drag.setHotSpot(QPoint(pixmap.width() // 2, pixmap.height() // 2))
-
+        drag.setMimeData(mime)
+        pixmap = item.icon().pixmap(self.iconSize(), self.devicePixelRatioF())
+        if not pixmap.isNull():
+            drag.setPixmap(pixmap)
+            size = pixmap.deviceIndependentSize()
+            drag.setHotSpot(QPoint(int(size.width() / 2), int(size.height() / 2)))
         drag.exec(Qt.DropAction.CopyAction, Qt.DropAction.CopyAction)
 
 
-class MapImageDropField(QWidget):
+class DraggableTokenListWidget(_AssetTray):
+    def __init__(self, parent=None):
+        super().__init__(QSize(64, 64), QSize(100, 92), parent)
+
+    def keyPressEvent(self, event):
+        context_key = event.key() == Qt.Key.Key_Menu or (
+            event.key() == Qt.Key.Key_F10 and event.modifiers() == Qt.KeyboardModifier.ShiftModifier
+        )
+        if context_key and self.currentItem() is not None:
+            self.customContextMenuRequested.emit(self.visualItemRect(self.currentItem()).center())
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+
+class DraggableMapImageListWidget(_AssetTray):
+    def __init__(self, parent=None):
+        super().__init__(PREVIEW_MAP_DISPLAY_SIZE, QSize(100, 122), parent)
+        self.asset_category = "images"
+        self.setItemDelegate(AssetThumbnailDelegate(self))
+        self.setFixedHeight(132)
+        self.setFont(theme_tokens.ui_font(10))
+
+
+class _ElidedLabel(QLabel):
+    def __init__(self, text=""):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def setText(self, text):
+        self._full_text = text
+        self.setAccessibleName(text)
+        self._update_elision()
+
+    def _update_elision(self):
+        text = self.fontMetrics().elidedText(
+            self._full_text, Qt.TextElideMode.ElideMiddle, self.contentsRect().width()
+        )
+        super().setText(text)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_elision()
+
+
+class _MapDropTarget(QWidget):
     mapDropped = pyqtSignal(str)
 
-    def __init__(self, label: QLabel, browse_button: QPushButton, parent: Optional[QWidget] = None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self._label = label
-        self._browse_button = browse_button
-        self._drop_hint = QLabel("Drop map image here")
-        self._drop_hint.setStyleSheet("color: #C8D8E8; font-weight: 600;")
-        self._drop_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self._drop_icon = QLabel()
-        self._drop_icon.setPixmap(
-            self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown).pixmap(QSize(18, 18))
-        )
-        self._base_style = (
-            "QWidget#MapImageDropField {"
-            "border: 1px dashed #707070;"
-            "border-radius: 4px;"
-            "background-color: rgba(255, 255, 255, 0.03);"
-            "}"
-        )
-        self._hover_style = (
-            "QWidget#MapImageDropField {"
-            "border: 1px dashed #8FC7FF;"
-            "border-radius: 4px;"
-            "background-color: rgba(143, 199, 255, 0.12);"
-            "}"
-        )
-
-        self.setObjectName("MapImageDropField")
         self.setAcceptDrops(True)
-        self.setToolTip("Drop a map image here or browse for one.")
-        self.setStyleSheet(self._base_style)
+        self._dragging = False
+        self._selected = False
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(8)
-        drop_status_layout = QHBoxLayout()
-        drop_status_layout.setContentsMargins(0, 0, 0, 0)
-        drop_status_layout.setSpacing(8)
-        text_layout = QVBoxLayout()
-        text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(2)
-        text_layout.addWidget(self._drop_hint)
-        text_layout.addWidget(self._label)
-        drop_status_layout.addWidget(self._drop_icon)
-        drop_status_layout.addLayout(text_layout, 1)
-        layout.addLayout(drop_status_layout)
-        self._browse_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        layout.addWidget(self._browse_button)
-
-    def _first_supported_local_file(self, event) -> str:
-        mime_data = event.mimeData()
-        if mime_data.hasFormat(ASSET_PATH_MIME_TYPE):
-            try:
-                asset_path = bytes(mime_data.data(ASSET_PATH_MIME_TYPE)).decode('utf-8')
-            except UnicodeDecodeError:
-                asset_path = ""
-            if (
-                asset_path
-                and os.path.isfile(asset_path)
-                and os.path.splitext(asset_path)[1].lower() in MAP_IMAGE_EXTENSIONS
-            ):
-                return asset_path
-        if not mime_data.hasUrls():
-            return ""
-        for url in mime_data.urls():
-            path = url.toLocalFile()
-            if not path or not os.path.isfile(path):
-                continue
-            if os.path.splitext(path)[1].lower() in MAP_IMAGE_EXTENSIONS:
-                return path
-        return ""
-
-    def dragEnterEvent(self, event: QDragEnterEvent):
-        if self._first_supported_local_file(event):
-            event.acceptProposedAction()
-            self.setStyleSheet(self._hover_style)
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        focused = self._dragging or self.hasFocus()
+        highlighted = self._selected or self._dragging
+        if self.property("surface") == "dark":
+            edge = theme_tokens.FOCUS_ON_DARK if focused else theme_tokens.BRASS_MID
+            fill = theme_tokens.LEATHER_RAISED if highlighted else theme_tokens.GUNMETAL_WELL
         else:
-            event.ignore()
+            edge = theme_tokens.FOCUS_ON_LIGHT if focused else theme_tokens.PARCHMENT_CONTROL_EDGE
+            fill = theme_tokens.PARCHMENT_HEADER if highlighted else theme_tokens.PARCHMENT_INPUT
+        painter.setPen(QPen(QColor(edge), 2 if focused else 1))
+        painter.setBrush(QColor(fill))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 4, 4)
 
-    def dragMoveEvent(self, event: QDragMoveEvent):
-        if self._first_supported_local_file(event):
+    def dragEnterEvent(self, event):
+        if _map_drop_path(event.mimeData()):
+            self._dragging = True
+            self.update()
             event.acceptProposedAction()
         else:
             event.ignore()
 
-    def dragLeaveEvent(self, event: QDragLeaveEvent):
-        self.setStyleSheet(self._base_style)
+    def dragMoveEvent(self, event):
+        if _map_drop_path(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self._dragging = False
+        self.update()
         event.accept()
 
-    def dropEvent(self, event: QDropEvent):
-        self.setStyleSheet(self._base_style)
-        path = self._first_supported_local_file(event)
+    def dropEvent(self, event):
+        self._dragging = False
+        self.update()
+        path = _map_drop_path(event.mimeData())
         if path:
             self.mapDropped.emit(path)
             event.acceptProposedAction()
@@ -254,102 +277,190 @@ class MapImageDropField(QWidget):
             event.ignore()
 
 
-class TierMapDropField(QWidget):
-    mapDropped = pyqtSignal(str)
+class MapImageDropField(_MapDropTarget):
+    def __init__(self, label: QLabel, browse_button: QPushButton, parent=None):
+        super().__init__(parent)
+        self.setObjectName("MapImageDropField")
+        self.setProperty("surface", "light")
+        self.setAccessibleName("Current stage map")
+        self.setToolTip("Drop a map image here or browse for one.")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(9, 3, 3, 3)
+        layout.addWidget(label, 1)
+        layout.addWidget(browse_button)
+
+
+class TierMapDropField(_MapDropTarget):
     selected = pyqtSignal()
 
-    def __init__(self, tier_id: str, parent: Optional[QWidget] = None):
+    def __init__(self, tier_id: str, parent=None):
         super().__init__(parent)
         self.tier_id = tier_id
-        self._selected = False
-        self._map_path = ""
-        self.setAcceptDrops(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._base_style = (
-            "QWidget#TierMapDropField { border: 1px dashed #707070; border-radius: 4px; "
-            "background-color: rgba(255, 255, 255, 0.03); }"
-        )
-        self._hover_style = (
-            "QWidget#TierMapDropField { border: 1px dashed #8FC7FF; border-radius: 4px; "
-            "background-color: rgba(143, 199, 255, 0.12); }"
-        )
-        self._selected_style = (
-            "QWidget#TierMapDropField { border: 2px solid #4da3ff; border-radius: 4px; "
-            "background-color: rgba(77, 163, 255, 0.16); }"
-        )
         self.setObjectName("TierMapDropField")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
-        self._label = QLabel("Drop map or import")
-        self._label.setWordWrap(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(9, 5, 9, 5)
+        self._label = _ElidedLabel()
         layout.addWidget(self._label)
-        self._refresh_style()
+        self.setMapPath("")
 
     def setSelected(self, selected: bool):
-        self._selected = bool(selected)
-        self._refresh_style()
+        self._selected = selected
+        self.update()
 
     def setMapPath(self, path: str):
-        self._map_path = path if isinstance(path, str) else ""
-        if self._map_path:
-            name = os.path.basename(self._map_path)
-            self._label.setText(name if len(name) <= 32 else f"...{name[-29:]}")
-            self.setToolTip(self._map_path)
-        else:
-            self._label.setText("Drop map or import")
-            self.setToolTip("")
+        name = os.path.basename(path) if path else "Drop map here"
+        self._label.setText(name)
+        self.setAccessibleName(name)
+        self.setToolTip(path)
 
-    def _refresh_style(self):
-        self.setStyleSheet(self._selected_style if self._selected else self._base_style)
-
-    def _first_supported_local_file(self, event) -> str:
-        mime_data = event.mimeData()
-        if mime_data.hasFormat(ASSET_PATH_MIME_TYPE):
-            try:
-                asset_path = bytes(mime_data.data(ASSET_PATH_MIME_TYPE)).decode('utf-8')
-            except UnicodeDecodeError:
-                asset_path = ""
-            if asset_path and os.path.isfile(asset_path) and os.path.splitext(asset_path)[1].lower() in MAP_IMAGE_EXTENSIONS:
-                return asset_path
-        if mime_data.hasUrls():
-            for url in mime_data.urls():
-                path = url.toLocalFile()
-                if path and os.path.isfile(path) and os.path.splitext(path)[1].lower() in MAP_IMAGE_EXTENSIONS:
-                    return path
-        return ""
-
-    def mousePressEvent(self, event: QMouseEvent):
+    def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
             self.selected.emit()
             event.accept()
-            return
-        super().mousePressEvent(event)
+        else:
+            super().mousePressEvent(event)
 
-    def dragEnterEvent(self, event: QDragEnterEvent):
-        if self._first_supported_local_file(event):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.selected.emit()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+
+
+class _EncounterCheckBox(BrassCheckBox):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+class _StageTabBar(QTabBar):
+    mapDropped = pyqtSignal(str, str)
+
+    def __init__(self):
+        super().__init__()
+        self.setAccessibleName("Encounter stages")
+        self.setExpanding(False)
+        self.setUsesScrollButtons(True)
+        self.setElideMode(Qt.TextElideMode.ElideRight)
+        self.setDrawBase(False)
+        self.setAcceptDrops(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def tabSizeHint(self, index):
+        size = super().tabSizeHint(index)
+        size.setWidth(min(186, size.width()))
+        return size
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()  # Arrow keys already activate the focused tab.
+        else:
+            super().keyPressEvent(event)
+
+    def dragEnterEvent(self, event):
+        if not isinstance(event.source(), DraggableTokenListWidget) and _map_drop_path(event.mimeData()):
             event.acceptProposedAction()
-            self.setStyleSheet(self._hover_style)
         else:
             event.ignore()
 
-    def dragMoveEvent(self, event: QDragMoveEvent):
-        if self._first_supported_local_file(event):
+    def dragMoveEvent(self, event):
+        if self.tabAt(event.position().toPoint()) >= 0:
             event.acceptProposedAction()
         else:
             event.ignore()
 
-    def dragLeaveEvent(self, event: QDragLeaveEvent):
-        self._refresh_style()
-        event.accept()
-
-    def dropEvent(self, event: QDropEvent):
-        self._refresh_style()
-        path = self._first_supported_local_file(event)
-        if path:
-            self.mapDropped.emit(path)
+    def dropEvent(self, event):
+        index = self.tabAt(event.position().toPoint())
+        path = _map_drop_path(event.mimeData())
+        if index >= 0 and path and not isinstance(event.source(), DraggableTokenListWidget):
+            self.mapDropped.emit(self.tabData(index), path)
             event.acceptProposedAction()
         else:
             event.ignore()
+
+
+class _StageSwitcher(QComboBox):
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        edit_rect = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, self
+        )
+        option.currentText = self.fontMetrics().elidedText(
+            option.currentText, Qt.TextElideMode.ElideRight, edit_rect.width()
+        )
+
+
+def _button(text, callback, *, variant="secondary", icon_name=None, compact=True):
+    button = EnamelButton(text, variant=variant, icon_name=icon_name, compact=compact)
+    button.setMinimumWidth(button.sizeHint().width())
+    button.clicked.connect(callback)
+    return button
+
+
+class _HelpButton(QToolButton):
+    def __init__(self, title, message, *, dark=False):
+        super().__init__()
+        self.setText("i")
+        self.setAccessibleName(f"{title} help")
+        self.setAccessibleDescription(message)
+        self.setToolTip(f'<qt><b>{title}</b><br>{message}</qt>')
+        self.setFixedSize(21, 21)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        ring = "#e0bd79" if dark else "#644326"
+        self.setStyleSheet(
+            "QToolButton { color: #ffe4a8; background: #23372b; font: bold 14px serif;"
+            f"border: 1px solid {ring}; border-radius: 10px; padding: 0; }}"
+            "QToolButton:hover, QToolButton:focus { background: #684422; border: 2px solid #efb84e; }"
+        )
+        self.clicked.connect(self._show_help)
+
+    def _show_help(self):
+        QToolTip.showText(self.mapToGlobal(self.rect().bottomLeft()), self.toolTip(), self)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        if event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason):
+            self._show_help()
+
+    def focusOutEvent(self, event):
+        QToolTip.hideText()
+        super().focusOutEvent(event)
+
+
+class _SettingsSection(QWidget):
+    def __init__(self, title, help_text=None):
+        super().__init__()
+        self.content_layout = QVBoxLayout(self)
+        self.content_layout.setContentsMargins(0, 0, 0, 0)
+        self.content_layout.setSpacing(8)
+        heading = QHBoxLayout()
+        heading.addStretch()
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("encounterSectionTitle")
+        self.title_label.setFont(theme_tokens.display_font(15))
+        heading.addWidget(self.title_label)
+        if help_text:
+            heading.addWidget(_HelpButton(title, help_text))
+        heading.addStretch()
+        self.content_layout.addLayout(heading)
+
+
+def _vertical_scroll(content):
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setWidget(content)
+    scroll.viewport().setAutoFillBackground(False)
+    content.setAutoFillBackground(False)
+    return scroll
 
 
 # --- MapPreviewLabel Class ---
@@ -357,6 +468,7 @@ class MapPreviewLabel(QLabel):
     tokenPlaced = pyqtSignal(str, int, int) 
     tokenRemoved = pyqtSignal(int, int)    
     zoomChanged = pyqtSignal(float)
+    mapDropped = pyqtSignal(str)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -389,17 +501,34 @@ class MapPreviewLabel(QLabel):
         # For drag hover highlight
         self._drag_hover_grid_cell: Optional[Tuple[int, int]] = None
         self._drag_hover_footprint: Tuple[int, int] = (DEFAULT_TOKEN_FOOTPRINT_WIDTH, DEFAULT_TOKEN_FOOTPRINT_HEIGHT)
-        self._drag_indicator_color = QColor(0, 255, 0, 70) # Semi-transparent green
+        self._drag_hover_valid = False
         self._token_profile_lookup: Optional[Callable[[str], Dict[str, Union[int, str]]]] = None
+        self._token_asset_lookup: Optional[Callable[[str], str]] = None
+        self._map_asset_lookup: Optional[Callable[[str], str]] = None
 
-        self.setMinimumSize(300, 200)
+        self._placement_path = None
+        self._keyboard_cell = None
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName("Encounter map preview")
+        self.setAccessibleDescription(
+            "Arrow keys move the grid cursor. Activate a token in Available Tokens, "
+            "then press Space to place it. Delete removes a token. With a brush active, "
+            "Space paints and Delete erases."
+        )
+        self.setToolTip("Middle-drag to pan · Scroll to zoom · Click a placed token to remove it")
+        self.setMinimumSize(280, 190)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setStyleSheet("background-color: #2E2E2E; border: 1px solid #505050;")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAcceptDrops(True) 
 
     def setTokenProfileLookup(self, profile_lookup: Optional[Callable[[str], Dict[str, Union[int, str]]]]):
         self._token_profile_lookup = profile_lookup
+
+    def setTokenAssetLookup(self, lookup: Callable[[str], str]):
+        self._token_asset_lookup = lookup
+
+    def setMapAssetLookup(self, lookup: Callable[[str], str]):
+        self._map_asset_lookup = lookup
 
     def _get_token_entry_footprint(self, token_info: Dict[str, Union[str, int]]) -> Tuple[int, int]:
         return get_footprint_dimensions(token_info)
@@ -480,10 +609,13 @@ class MapPreviewLabel(QLabel):
     def setPixmap(self, pixmap: QPixmap):
         self._pixmap = pixmap if pixmap and not pixmap.isNull() else QPixmap()
         self._scaled_token_pixmap_cache.clear()
+        self._keyboard_cell = None
         self._reset_view()
         self.update()
 
     def setGridSettings(self, visible: bool, size: int, offset_x: int, offset_y: int):
+        if (size, offset_x, offset_y) != (self._grid_size, self._grid_offset_x, self._grid_offset_y):
+            self._keyboard_cell = None
         self._grid_visible = visible
         self._grid_size = max(1, size) 
         self._grid_offset_x = offset_x
@@ -928,17 +1060,25 @@ class MapPreviewLabel(QLabel):
         draw_rect = QRect(draw_x, draw_y, draw_w, draw_h)
         return draw_rect, scale
 
+    def _grid_axis_index(self, screen_coord: int, draw_origin: int, scale: float, offset: int) -> int:
+        return math.floor((((screen_coord - draw_origin) / scale) - offset) / self._grid_size)
+
+    def _grid_line_screen_pos(self, map_coord: int, draw_origin: int, scale: float, offset: int) -> int:
+        target_cell = round((map_coord - offset) / self._grid_size)
+        screen_pos = draw_origin + int(round(map_coord * scale))
+        while self._grid_axis_index(screen_pos, draw_origin, scale, offset) < target_cell:
+            screen_pos += 1
+        while self._grid_axis_index(screen_pos - 1, draw_origin, scale, offset) >= target_cell:
+            screen_pos -= 1
+        return screen_pos
+
     def _get_grid_coords_from_pos(self, widget_pos: QPoint) -> Optional[Tuple[int, int]]:
         draw_rect, scale = self._get_map_draw_rect_and_scale()
         if not draw_rect or scale <= 1e-6 or self._grid_size <= 0: return None
         if not draw_rect.contains(widget_pos): return None
-            
-        map_x_on_image = (widget_pos.x() - draw_rect.left()) / scale
-        map_y_on_image = (widget_pos.y() - draw_rect.top()) / scale
-        coord_x_on_grid_canvas = map_x_on_image - self._grid_offset_x
-        coord_y_on_grid_canvas = map_y_on_image - self._grid_offset_y
-        grid_x = math.floor(coord_x_on_grid_canvas / self._grid_size)
-        grid_y = math.floor(coord_y_on_grid_canvas / self._grid_size)
+
+        grid_x = self._grid_axis_index(widget_pos.x(), draw_rect.left(), scale, self._grid_offset_x)
+        grid_y = self._grid_axis_index(widget_pos.y(), draw_rect.top(), scale, self._grid_offset_y)
         return int(grid_x), int(grid_y)
 
     def _get_rect_for_grid_cell(self, grid_x: int, grid_y: int) -> Optional[QRect]:
@@ -969,37 +1109,33 @@ class MapPreviewLabel(QLabel):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor(theme_tokens.LEATHER_DEEP))
         draw_rect, scale = self._get_map_draw_rect_and_scale()
         
         if draw_rect and not self._pixmap.isNull():
             painter.drawPixmap(draw_rect, self._pixmap) 
         else:
-            painter.setPen(Qt.GlobalColor.gray); painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No map loaded."); painter.end(); return
+            painter.setPen(QColor(theme_tokens.INK_MUTED_DARK))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No map loaded")
+            self._draw_viewport_border(painter)
+            return
 
         self._draw_difficult_terrain_squares(painter, draw_rect, scale)
 
-        if self._grid_visible and scale > 1e-6 and self._grid_size > 0 and draw_rect:
-            scaled_grid_size = self._grid_size * scale
-            if scaled_grid_size >= 2: 
-                pen = QPen(QColor(100, 100, 100, 180)); pen.setWidth(1); painter.setPen(pen)
-                num_x_lines_to_left = int(abs(self._grid_offset_x) / self._grid_size) + 2
-                num_y_lines_to_top = int(abs(self._grid_offset_y) / self._grid_size) + 2
-                current_map_gx = -num_x_lines_to_left 
-                while True:
-                    x_on_map_img = current_map_gx * self._grid_size + self._grid_offset_x
-                    x_on_screen = draw_rect.left() + x_on_map_img * scale
-                    if x_on_screen > draw_rect.right() + 1e-6 : break
-                    if x_on_screen >= draw_rect.left() -1e-6: painter.drawLine(QPoint(int(round(x_on_screen)), draw_rect.top()), QPoint(int(round(x_on_screen)), draw_rect.bottom()))
-                    current_map_gx +=1
-                    if current_map_gx * self._grid_size > self._pixmap.width() + self._grid_offset_x + scaled_grid_size*2 : break 
-                current_map_gy = -num_y_lines_to_top
-                while True:
-                    y_on_map_img = current_map_gy * self._grid_size + self._grid_offset_y
-                    y_on_screen = draw_rect.top() + y_on_map_img * scale
-                    if y_on_screen > draw_rect.bottom() + 1e-6 : break
-                    if y_on_screen >= draw_rect.top() - 1e-6: painter.drawLine(QPoint(draw_rect.left(), int(round(y_on_screen))), QPoint(draw_rect.right(), int(round(y_on_screen))))
-                    current_map_gy +=1
-                    if current_map_gy * self._grid_size > self._pixmap.height() + self._grid_offset_y + scaled_grid_size*2: break
+        if self._grid_visible and self._grid_size * scale >= 2:
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            painter.setClipRect(draw_rect)
+            painter.setPen(QPen(QColor(100, 100, 100, 180), 1))
+            start_x = self._grid_offset_x % self._grid_size
+            start_y = self._grid_offset_y % self._grid_size
+            for x in range(start_x, self._pixmap.width(), self._grid_size):
+                screen_x = self._grid_line_screen_pos(x, draw_rect.left(), scale, self._grid_offset_x)
+                painter.drawLine(screen_x, draw_rect.top(), screen_x, draw_rect.bottom())
+            for y in range(start_y, self._pixmap.height(), self._grid_size):
+                screen_y = self._grid_line_screen_pos(y, draw_rect.top(), scale, self._grid_offset_y)
+                painter.drawLine(draw_rect.left(), screen_y, draw_rect.right(), screen_y)
+            painter.restore()
 
         for token_info in self._placed_tokens:
             footprint_w, footprint_h = self._get_token_entry_footprint(token_info)
@@ -1029,21 +1165,97 @@ class MapPreviewLabel(QLabel):
         self._draw_fog_drag_preview(painter, draw_rect, scale)
         self._draw_difficult_terrain_drag_preview(painter, draw_rect, scale)
         
-        # --- Draw Drag Hover Highlight ---
-        if self._drag_hover_grid_cell and draw_rect and scale > 1e-6: # Ensure draw_rect is valid
-            gx, gy = self._drag_hover_grid_cell
-            footprint_w, footprint_h = self._drag_hover_footprint
-            cell_map_x = gx * self._grid_size + self._grid_offset_x
-            cell_map_y = gy * self._grid_size + self._grid_offset_y
-            cell_screen_x = draw_rect.left() + (cell_map_x * scale)
-            cell_screen_y = draw_rect.top() + (cell_map_y * scale)
-            cell_screen_width = self._grid_size * scale * footprint_w
-            cell_screen_height = self._grid_size * scale * footprint_h
-            highlight_rect_f = QRectF(cell_screen_x, cell_screen_y, cell_screen_width, cell_screen_height)
-            if draw_rect.intersects(highlight_rect_f.toRect()): 
-                painter.fillRect(highlight_rect_f, self._drag_indicator_color)
+        if self._drag_hover_grid_cell is not None:
+            self._draw_token_drag_preview(painter, draw_rect, scale)
         
-        painter.end()
+        if self.hasFocus() and self._keyboard_grid_cell() is not None:
+            cursor = self._get_rect_for_grid_cell(*self._keyboard_cell)
+            if cursor is not None:
+                painter.setPen(QPen(QColor(theme_tokens.LEATHER_DEEP), 4))
+                painter.drawRect(cursor.adjusted(1, 1, -1, -1))
+                painter.setPen(QPen(QColor(theme_tokens.FOCUS_ON_DARK), 2))
+                painter.drawRect(cursor.adjusted(1, 1, -1, -1))
+        self._draw_viewport_border(painter)
+
+    def _draw_token_drag_preview(self, painter, draw_rect, scale):
+        gx, gy = self._drag_hover_grid_cell
+        width, height = self._drag_hover_footprint
+        cell_size = self._grid_size * scale
+        footprint = QRectF(
+            draw_rect.left() + (gx * self._grid_size + self._grid_offset_x) * scale,
+            draw_rect.top() + (gy * self._grid_size + self._grid_offset_y) * scale,
+            width * cell_size, height * cell_size,
+        )
+        visible_bounds = QRectF(draw_rect).intersected(QRectF(self.rect()))
+        if not footprint.intersects(visible_bounds):
+            return
+
+        valid = self._drag_hover_valid
+        inset = min(2.5, footprint.width() / 4, footprint.height() / 4)
+        clipped = footprint.intersected(visible_bounds)
+        box_inset = min(inset, clipped.width() / 4, clipped.height() / 4)
+        visible_frame = clipped.adjusted(box_inset, box_inset, -box_inset, -box_inset)
+        halo = QColor("#14110E")
+        line_style = Qt.PenStyle.SolidLine if valid else Qt.PenStyle.DashLine
+        painter.save()
+        painter.setClipRect(visible_bounds)
+        painter.fillRect(footprint, QColor(46, 212, 122, 55) if valid else QColor(255, 90, 82, 55))
+        if visible_frame.width() >= 6 and visible_frame.height() >= 6:
+            painter.setPen(QPen(halo, 4, line_style, Qt.PenCapStyle.FlatCap))
+            painter.drawRect(visible_frame)
+            painter.setPen(QPen(
+                QColor("#D9F7E6" if valid else "#FFF0EE"), 2,
+                line_style, Qt.PenCapStyle.FlatCap,
+            ))
+            painter.drawRect(visible_frame)
+
+        min_cue = 16.0
+        cue_box = QRectF(visible_frame)
+        if cue_box.width() < min_cue:
+            left = max(visible_bounds.left() + 3.0, min(cue_box.left(), visible_bounds.right() - 3.0 - min_cue))
+            cue_box.setLeft(left)
+            cue_box.setWidth(min(min_cue, max(4.0, visible_bounds.width() - 6.0)))
+        if cue_box.height() < min_cue:
+            top = max(visible_bounds.top() + 3.0, min(cue_box.top(), visible_bounds.bottom() - 3.0 - min_cue))
+            cue_box.setTop(top)
+            cue_box.setHeight(min(min_cue, max(4.0, visible_bounds.height() - 6.0)))
+
+        cue = QPainterPath()
+        if valid:
+            length = min(9, cue_box.width() / 3, cue_box.height() / 3)
+            for corner, dx, dy in (
+                (cue_box.topLeft(), 1, 1), (cue_box.topRight(), -1, 1),
+                (cue_box.bottomLeft(), 1, -1), (cue_box.bottomRight(), -1, -1),
+            ):
+                cue.moveTo(corner + QPointF(dx * length, 0))
+                cue.lineTo(corner)
+                cue.lineTo(corner + QPointF(0, dy * length))
+        else:
+            center = cue_box.center()
+            radius = max(4.0, min(cue_box.width(), cue_box.height()) / 4)
+            cue.moveTo(center + QPointF(-radius, -radius))
+            cue.lineTo(center + QPointF(radius, radius))
+            cue.moveTo(center + QPointF(-radius, radius))
+            cue.lineTo(center + QPointF(radius, -radius))
+        painter.setPen(QPen(halo, 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawPath(cue)
+        painter.setPen(QPen(QColor("#D9F7E6" if valid else "#FFF0EE"), 2,
+                            Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawPath(cue)
+        painter.restore()
+
+    def _draw_viewport_border(self, painter):
+        edge = theme_tokens.FOCUS_ON_DARK if self.hasFocus() else theme_tokens.BRASS_MID
+        painter.setPen(QPen(QColor(edge), 2 if self.hasFocus() else 1))
+        painter.drawRect(self.rect().adjusted(1, 1, -2, -2))
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.update()
 
     def wheelEvent(self, event: QWheelEvent):
         if self._pixmap.isNull():
@@ -1064,86 +1276,164 @@ class MapPreviewLabel(QLabel):
         self._clamp_view_center()
         self.update()
 
-    def dragEnterEvent(self, event: QDragEnterEvent):
-        if event.mimeData().hasFormat(ASSET_PATH_MIME_TYPE) and \
-           event.source() and isinstance(event.source(), DraggableTokenListWidget) and \
-           (event.possibleActions() & Qt.DropAction.CopyAction):
-            event.acceptProposedAction()
-        else: event.ignore()
+    def _token_drop_path(self, event):
+        if isinstance(event.source(), DraggableMapImageListWidget):
+            return ""
+        mime = event.mimeData()
+        asset_path = _asset_mime_path(mime)
+        if asset_path and isinstance(event.source(), DraggableTokenListWidget):
+            return asset_path
+        for path in _drop_paths(mime):
+            if not path or not os.path.isfile(path):
+                continue
+            if self._token_asset_lookup is not None:
+                known_path = self._token_asset_lookup(path)
+                if known_path:
+                    return known_path
+            stem, extension = os.path.splitext(os.path.basename(path))
+            if extension.lower() in TOKEN_EXTENSIONS and _has_token_marker(stem):
+                return path
+        return ""
 
-    def dragMoveEvent(self, event: QDragMoveEvent):
-        if event.mimeData().hasFormat(ASSET_PATH_MIME_TYPE) and \
-           event.source() and isinstance(event.source(), DraggableTokenListWidget) and \
-           (event.possibleActions() & Qt.DropAction.CopyAction):
-            current_pos = event.position().toPoint()
-            target_grid_cell = self._get_grid_coords_from_pos(current_pos)
-            token_path = event.mimeData().data(ASSET_PATH_MIME_TYPE).data().decode('utf-8')
-            footprint_w, footprint_h = DEFAULT_TOKEN_FOOTPRINT_WIDTH, DEFAULT_TOKEN_FOOTPRINT_HEIGHT
-            if callable(self._token_profile_lookup):
-                try:
-                    profile_data = self._token_profile_lookup(token_path)
-                    footprint_w, footprint_h = get_footprint_dimensions(profile_data)
-                except Exception:
-                    footprint_w, footprint_h = DEFAULT_TOKEN_FOOTPRINT_WIDTH, DEFAULT_TOKEN_FOOTPRINT_HEIGHT
-            self._drag_hover_footprint = (footprint_w, footprint_h)
-            if target_grid_cell:
-                can_place = self._can_place_footprint(target_grid_cell[0], target_grid_cell[1], footprint_w, footprint_h)
-                self._drag_indicator_color = QColor(0, 255, 0, 70) if can_place else QColor(255, 60, 60, 85)
-            if self._drag_hover_grid_cell != target_grid_cell:
-                self._drag_hover_grid_cell = target_grid_cell
-                self.update() 
+    def _preview_map_drop_path(self, event):
+        if isinstance(event.source(), DraggableTokenListWidget):
+            return ""
+        path = _map_drop_path(event.mimeData())
+        if not path:
+            return ""
+        if isinstance(event.source(), DraggableMapImageListWidget):
+            return path
+        if self._map_asset_lookup is not None:
+            return self._map_asset_lookup(path)
+        return ""
+
+    def _placement_footprint(self, path):
+        if self._token_profile_lookup is not None:
+            return get_footprint_dimensions(self._token_profile_lookup(path))
+        return DEFAULT_TOKEN_FOOTPRINT_WIDTH, DEFAULT_TOKEN_FOOTPRINT_HEIGHT
+
+    def dragEnterEvent(self, event):
+        if event.possibleActions() & Qt.DropAction.CopyAction and (
+            self._token_drop_path(event) or self._preview_map_drop_path(event)
+        ):
             event.acceptProposedAction()
         else:
-            if self._drag_hover_grid_cell is not None: # Clear if drag is no longer valid
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        path = self._token_drop_path(event)
+        if path:
+            cell = self._get_grid_coords_from_pos(event.position().toPoint())
+            if cell is None:
                 self._drag_hover_grid_cell = None
                 self.update()
+                event.ignore()
+                return
+            footprint = self._placement_footprint(path)
+            self._drag_hover_grid_cell = cell
+            self._drag_hover_footprint = footprint
+            self._drag_hover_valid = self._can_place_footprint(*cell, *footprint)
+            self.update()
+            event.acceptProposedAction()
+        elif self._preview_map_drop_path(event):
+            event.acceptProposedAction()
+        else:
             event.ignore()
 
     def dragLeaveEvent(self, event: QDragLeaveEvent):
         self._drag_hover_grid_cell = None
-        self._drag_hover_footprint = (DEFAULT_TOKEN_FOOTPRINT_WIDTH, DEFAULT_TOKEN_FOOTPRINT_HEIGHT)
-        self._drag_indicator_color = QColor(0, 255, 0, 70)
         self.update()
-        super().dragLeaveEvent(event)
+        event.accept()
 
-    def dropEvent(self, event: QDropEvent):
-        current_hover_cell = self._drag_hover_grid_cell # Capture current hover cell
-        self._drag_hover_grid_cell = None # Clear hover highlight immediately
-        drag_footprint = self._drag_hover_footprint
-        self._drag_hover_footprint = (DEFAULT_TOKEN_FOOTPRINT_WIDTH, DEFAULT_TOKEN_FOOTPRINT_HEIGHT)
-        self._drag_indicator_color = QColor(0, 255, 0, 70)
-        self.update() # Repaint to remove visual hover cue
+    def dropEvent(self, event):
+        self._drag_hover_grid_cell = None
+        self.update()
+        token = self._token_drop_path(event)
+        if token:
+            cell = self._get_grid_coords_from_pos(event.position().toPoint())
+            if cell is not None and self._can_place_footprint(*cell, *self._placement_footprint(token)):
+                self.tokenPlaced.emit(token, *cell)
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+            return
+        path = self._preview_map_drop_path(event)
+        if path:
+            self.mapDropped.emit(path)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
 
-        if event.mimeData().hasFormat(ASSET_PATH_MIME_TYPE) and \
-           event.source() and isinstance(event.source(), DraggableTokenListWidget) and \
-           event.proposedAction() == Qt.DropAction.CopyAction: # Expecting Copy
-            
-            token_path = event.mimeData().data(ASSET_PATH_MIME_TYPE).data().decode('utf-8')
-            if callable(self._token_profile_lookup):
-                try:
-                    drag_footprint = get_footprint_dimensions(self._token_profile_lookup(token_path))
-                except Exception:
-                    drag_footprint = (DEFAULT_TOKEN_FOOTPRINT_WIDTH, DEFAULT_TOKEN_FOOTPRINT_HEIGHT)
-            # Use the grid_coords determined during dragMove (stored in current_hover_cell)
-            # OR recalculate based on drop position if current_hover_cell is None (e.g. very fast drop)
-            grid_coords = current_hover_cell
-            if not grid_coords: # Fallback if no hover cell was registered
-                 drop_point = event.position().toPoint()
-                 grid_coords = self._get_grid_coords_from_pos(drop_point)
+    def armTokenPlacement(self, path):
+        self._placement_path = path
+        self.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.update()
 
-            if grid_coords:
-                if not self._can_place_footprint(grid_coords[0], grid_coords[1], drag_footprint[0], drag_footprint[1]):
-                    event.ignore(); return
-                self.tokenPlaced.emit(token_path, grid_coords[0], grid_coords[1])
-                event.acceptProposedAction() 
-            else: event.ignore()
-        else: event.ignore()
+    def _keyboard_grid_cell(self):
+        if self._keyboard_cell is None:
+            self._keyboard_cell = self._get_grid_coords_from_pos(self.rect().center())
+        return self._keyboard_cell
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key == Qt.Key.Key_Escape and self._placement_path:
+            self._placement_path = None
+            self.update()
+            event.accept()
+            return
+        cell = self._keyboard_grid_cell()
+        directions = {
+            Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0),
+            Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1),
+        }
+        if cell is None or key not in (*directions, Qt.Key.Key_Space, Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            super().keyPressEvent(event)
+            return
+        if key in directions:
+            dx, dy = directions[key]
+            target = cell[0] + dx, cell[1] + dy
+            rect = self._get_rect_for_grid_cell(*target)
+            draw_rect, _ = self._get_map_draw_rect_and_scale()
+            if rect is not None and draw_rect.intersects(rect):
+                self._keyboard_cell = target
+                if not self.rect().contains(rect.center()):
+                    self._view_center_map = QPointF(
+                        (target[0] + 0.5) * self._grid_size + self._grid_offset_x,
+                        (target[1] + 0.5) * self._grid_size + self._grid_offset_y,
+                    )
+                    self._clamp_view_center()
+        elif self._fog_add_enabled or self._terrain_add_enabled:
+            if self._fog_add_enabled:
+                brush = self._paint_fog_rect if key == Qt.Key.Key_Space else self._remove_fog_rect
+            else:
+                brush = self._paint_difficult_terrain_rect if key == Qt.Key.Key_Space else self._remove_difficult_terrain_rect
+            brush(cell, cell)
+        elif key == Qt.Key.Key_Space:
+            self._place_armed_token(cell)
+        else:
+            anchor = self._find_token_anchor_at_grid(*cell)
+            if anchor is not None:
+                self.tokenRemoved.emit(*anchor)
+        self.update()
+        event.accept()
+
+    def _place_armed_token(self, cell):
+        path = self._placement_path
+        if path and self._can_place_footprint(*cell, *self._placement_footprint(path)):
+            self._placement_path = None
+            self.tokenPlaced.emit(path, *cell)
 
     def mousePressEvent(self, event: QMouseEvent):
         if event.button() == Qt.MouseButton.MiddleButton and not self._pixmap.isNull():
             self._is_panning = True
             self._pan_last_pos = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.LeftButton and self._placement_path:
+            grid_coords = self._get_grid_coords_from_pos(event.pos())
+            if grid_coords is not None:
+                self._place_armed_token(grid_coords)
             event.accept()
             return
         if self._fog_add_enabled:
@@ -1248,23 +1538,31 @@ class MapPreviewLabel(QLabel):
         super().mouseReleaseEvent(event)
 
 
-# --- EncounterSetupDialog Class (Main Dialog Logic) ---
-# ... (The EncounterSetupDialog class remains largely the same as the previous full version you provided,
-#      just ensure it instantiates `DraggableTokenListWidget` for `self._token_asset_list`
-#      and sets its `setIconSize(PREVIEW_TOKEN_DISPLAY_SIZE)`) ...
-# For brevity, I'll paste the __init__ and relevant parts that ensure DraggableTokenListWidget is used.
-# Assume the rest of EncounterSetupDialog (methods like _browse_map, get_settings, etc.) is as before.
-
 class EncounterSetupDialog(QDialog):
+    tokenProfileModified = pyqtSignal()
+
+    @staticmethod
+    def _stage_brush_settings(source):
+        # Default brush values are implicit in older stage records.
+        settings = {}
+        mode = source.get("fog_mode")
+        if isinstance(mode, str) and mode in FOG_MODE_LABELS and mode != DEFAULT_FOG_MODE:
+            settings["fog_mode"] = mode
+        color = QColor(str(source.get("fog_color", DEFAULT_FOG_COLOR)))
+        if color.isValid() and color.name() != DEFAULT_FOG_COLOR:
+            settings["fog_color"] = color.name()
+        return settings
+
     def _default_tier_from_settings(self, settings: Dict) -> Dict:
         return {
             "id": DEFAULT_TIER_ID,
             "name": "Stage 1",
-            "map_path": str(settings.get("map_path", DEFAULT_MAP_PATH or "")),
+            "map_path": str(settings.get("map_path", DEFAULT_MAP_PATH) or ""),
             "show_grid": bool(settings.get("show_grid", True)),
             "grid_size": int(settings.get("grid_size", 50)),
             "grid_offset_x": int(settings.get("grid_offset_x", 0)),
             "grid_offset_y": int(settings.get("grid_offset_y", 0)),
+            **self._stage_brush_settings(settings),
             "tokens": self._normalize_setup_tokens(settings.get("tokens", [])),
             "fog_squares": self._normalize_setup_fog(settings.get("fog_squares", [])),
             "difficult_terrain_squares": self._normalize_setup_difficult_terrain(
@@ -1322,19 +1620,31 @@ class EncounterSetupDialog(QDialog):
     def _normalize_map_tiers_from_settings(self, settings: Dict) -> List[Dict]:
         raw_tiers = settings.get("map_tiers", [])
         tiers: List[Dict] = []
+        used_ids = set()
         if isinstance(raw_tiers, list):
             for index, raw_tier in enumerate(raw_tiers):
                 if not isinstance(raw_tier, dict):
                     continue
                 tier_id = str(raw_tier.get("id") or f"tier_{index + 1}")
+                if tier_id in used_ids:
+                    tier_id = uuid4().hex
+                used_ids.add(tier_id)
+                tier_name = str(raw_tier.get("name") or f"Stage {index + 1}")
+                has_custom_name = (
+                    bool(raw_tier["custom_name"])
+                    if "custom_name" in raw_tier
+                    else tier_name != f"Stage {index + 1}"
+                )
                 tiers.append({
                     "id": tier_id,
-                    "name": str(raw_tier.get("name") or f"Stage {index + 1}"),
-                    "map_path": str(raw_tier.get("map_path", "")),
+                    "name": tier_name,
+                    "custom_name": has_custom_name,
+                    "map_path": str(raw_tier.get("map_path") or ""),
                     "show_grid": bool(raw_tier.get("show_grid", True)),
                     "grid_size": int(raw_tier.get("grid_size", 50)),
                     "grid_offset_x": int(raw_tier.get("grid_offset_x", 0)),
                     "grid_offset_y": int(raw_tier.get("grid_offset_y", 0)),
+                    **self._stage_brush_settings(raw_tier),
                     "tokens": self._normalize_setup_tokens(raw_tier.get("tokens", [])),
                     "fog_squares": self._normalize_setup_fog(raw_tier.get("fog_squares", [])),
                     "difficult_terrain_squares": self._normalize_setup_difficult_terrain(
@@ -1345,218 +1655,324 @@ class EncounterSetupDialog(QDialog):
             tiers = [self._default_tier_from_settings(settings)]
         return tiers[:MAX_MAP_TIERS]
 
-    def __init__(self, 
-                 available_token_paths: List[str], 
-                 asset_bin_ref: Optional[AssetBinWidget] = None, 
-                 token_profiles_ref: Optional[Dict] = None, 
-                 initial_settings: Optional[Dict] = None, 
+    def __init__(self,
+                 available_token_paths: List[str],
+                 asset_bin_ref: Optional[AssetBinWidget] = None,
+                 token_profiles_ref: Optional[Dict] = None,
+                 initial_settings: Optional[Dict] = None,
                  parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setWindowTitle("Encounter Setup")
-        self.setMinimumWidth(800) 
-        self.setMinimumHeight(600)
+        settings = initial_settings or {}
+        name = settings.get("name")
+        self.setWindowTitle(f"Encounter Setup — {name}" if name else "Encounter Setup")
+        self.setMinimumSize(880, 600)
 
-        self.asset_bin = asset_bin_ref 
+        self.asset_bin = asset_bin_ref
         self.token_profiles = token_profiles_ref if token_profiles_ref is not None else {}
         self._available_token_paths = list(available_token_paths)
-        
-        settings = initial_settings if initial_settings is not None else {}
-        self._map_tiers: List[Dict] = self._normalize_map_tiers_from_settings(settings)
-        self._active_tier_id: str = str(settings.get("active_tier_id") or self._map_tiers[0]["id"])
-        if not any(tier.get("id") == self._active_tier_id for tier in self._map_tiers):
-            self._active_tier_id = self._map_tiers[0]["id"]
-        self._tier_row_widgets: Dict[str, Dict[str, QWidget]] = {}
-        active_tier = self._get_active_tier_data()
-        self._map_path: str = active_tier.get("map_path", DEFAULT_MAP_PATH or "")
-        self._battle_music_path: Optional[str] = settings.get("battle_music_path", None)
+        self._map_tiers = self._normalize_map_tiers_from_settings(settings)
+        self._custom_stage_name_ids: set[str] = {
+            tier["id"]
+            for tier in self._map_tiers
+            if tier.get("custom_name")
+        }
+        self._active_tier_id = str(settings.get("active_tier_id") or self._map_tiers[0]["id"])
+        self._stage_manager = None
+        self._tier_row_widgets = {}
+        self._battle_music_path = settings.get("battle_music_path")
         try:
             self._battle_music_volume = max(0.0, min(1.0, float(settings.get("battle_music_volume", 1.0))))
         except (TypeError, ValueError):
             self._battle_music_volume = 1.0
-        self._battle_music_loop: bool = bool(settings.get("battle_music_loop", True))
-        self._show_grid: bool = active_tier.get("show_grid", True)
-        self._grid_size: int = active_tier.get("grid_size", 50)
-        self._grid_offset_x: int = active_tier.get("grid_offset_x", 0)
-        self._grid_offset_y: int = active_tier.get("grid_offset_y", 0)
-        self._fog_mode: str = DEFAULT_FOG_MODE
-        self._fog_color: str = DEFAULT_FOG_COLOR
-        self._fog_squares: List[Dict[str, Union[str, int]]] = list(active_tier.get("fog_squares", []))
-        self._difficult_terrain_squares: List[Dict[str, Union[str, int]]] = list(active_tier.get("difficult_terrain_squares", []))
-        self._updating_grid_tool_ui = False
-        self._placed_tokens: List[Dict[str, Union[str, int]]] = [dict(token) for token in active_tier.get("tokens", [])]
+        self._battle_music_loop = bool(settings.get("battle_music_loop", True))
 
-        main_layout = QVBoxLayout(self)
-        top_h_layout = QHBoxLayout() 
-        
-        preview_group = QGroupBox("Preview (Drop Tokens Here, Click Placed Token to Remove)")
-        preview_layout = QVBoxLayout(preview_group)
-        preview_zoom_layout = QHBoxLayout()
-        preview_zoom_layout.addWidget(QLabel("Zoom:"))
-        self._preview_zoom_out_button = QPushButton("-")
-        self._preview_zoom_out_button.setFixedWidth(28)
-        self._preview_zoom_in_button = QPushButton("+")
-        self._preview_zoom_in_button.setFixedWidth(28)
-        self._preview_zoom_fit_button = QPushButton("Fit")
-        self._preview_zoom_fit_button.setFixedWidth(48)
-        self._preview_zoom_label = QLabel("100%")
-        preview_zoom_layout.addWidget(self._preview_zoom_out_button)
-        preview_zoom_layout.addWidget(self._preview_zoom_in_button)
-        preview_zoom_layout.addWidget(self._preview_zoom_fit_button)
-        preview_zoom_layout.addWidget(self._preview_zoom_label)
-        preview_zoom_layout.addStretch(1)
-        preview_layout.addLayout(preview_zoom_layout)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+        body = QHBoxLayout()
+        body.addWidget(self._build_preview_column(), 1)
+        body.addWidget(self._build_inspector())
+        layout.addLayout(body, 1)
+
+        banner = LeatherFrame(green=True)
+        banner.setContentsMargins(14, 6, 14, 6)
+        actions = QHBoxLayout(banner)
+        actions.setContentsMargins(0, 0, 0, 0)
+        title = CampaignTitle(show_dice=False)
+        title.setText("Encounter Setup")
+        actions.addWidget(title, 3)
+        context = _ElidedLabel(str(name or ""))
+        context.setFont(theme_tokens.ui_font(11))
+        context.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        context.setToolTip(str(name or ""))
+        actions.addWidget(context, 1)
+        self._cancel_button = _button("Cancel", self.reject, compact=False)
+        self._save_button = _button("Save Encounter", self.accept, variant="primary", compact=False)
+        self._save_button.setDefault(True)
+        self._cancel_button.setMinimumSize(110, 40)
+        self._save_button.setMinimumSize(max(190, self._save_button.minimumWidth()), 42)
+        actions.addWidget(self._cancel_button)
+        actions.addWidget(self._save_button)
+        layout.insertWidget(0, banner)
+
+        self.populate_token_list(self._available_token_paths)
+        self.populate_map_asset_list()
+        self._rebuild_stage_tabs()
+        self._load_active_tier_to_preview()
+        self._update_battle_music_label_ui()
+        apply_v13_theme(self)
+
+        # Follow the visual order, returning from the map to the asset trays.
+        QWidget.setTabOrder(self._preview_label, self._browse_token_button)
+        QWidget.setTabOrder(self._map_asset_list, self._browse_map_button)
+        self.resize(1200, 850)
+        install_dialog_geometry_persistence(self, "encounter_setup")
+        self._stage_tabs.setFocus()
+
+    def _build_preview_column(self):
+        frame = QWidget()
+        stage = ForestBaizeTray(lined=True)
+        stage.setContentsMargins(10, 8, 10, 10)
+        stage_layout = QVBoxLayout(stage)
+        stage_layout.setContentsMargins(0, 0, 0, 0)
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(0, 0, 0, 0)
+        tabs = QHBoxLayout()
+        self._stage_tabs = _StageTabBar()
+        self._stage_tabs.setFont(theme_tokens.ui_font(11))
+        self._stage_tabs.currentChanged.connect(self._stage_tab_changed)
+        self._stage_tabs.mapDropped.connect(self._set_tier_map_path)
+        self._stage_overflow_button = _button("", self._open_stage_manager, icon_name="layers-stage")
+        self._stage_overflow_button.setToolTip("Manage encounter stages")
+        tabs.addWidget(self._stage_overflow_button)
+        tabs.addWidget(self._stage_tabs, 1)
+        self._toolbar = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._toolbar.addLayout(tabs, 1)
+        stage_layout.addLayout(self._toolbar)
+
         self._preview_label = MapPreviewLabel()
         self._preview_label.setTokenProfileLookup(self._get_profile_token_display)
-        preview_layout.addWidget(self._preview_label)
-        top_h_layout.addWidget(preview_group, 2) 
-
-        right_scroll_area = QScrollArea()
-        right_scroll_area.setWidgetResizable(True)
-        right_scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
-        right_scroll_area.setAutoFillBackground(False)
-        right_scroll_area.viewport().setAutoFillBackground(False)
-        right_scroll_area.setStyleSheet(
-            "QScrollArea { background: transparent; }"
-            "QScrollArea > QWidget > QWidget { background: transparent; }"
-        )
-        right_panel = QWidget()
-        right_panel.setAutoFillBackground(False)
-        right_v_layout = QVBoxLayout(right_panel)
-        right_v_layout.setContentsMargins(0, 0, 0, 0)
-        map_file_group = QGroupBox("Map Image"); map_file_layout = QVBoxLayout(map_file_group)
-        self._map_path_label = QLabel("No map selected."); self._map_path_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred); self._map_path_label.setWordWrap(True)
-        browse_map_button = QPushButton("Browse Map...")
-        self._map_drop_field = MapImageDropField(self._map_path_label, browse_map_button)
-        map_file_layout.addWidget(self._map_drop_field)
-        map_asset_group = QGroupBox("Battle Map Assets (Drag or Double-Click to Use)")
-        map_asset_layout = QVBoxLayout(map_asset_group)
-        self._map_asset_list = DraggableMapImageListWidget()
-        self._map_asset_list.setIconSize(PREVIEW_MAP_DISPLAY_SIZE)
-        self._map_asset_list.setMinimumHeight(120)
-        map_asset_layout.addWidget(self._map_asset_list)
-        self._setup_tiers_button = QPushButton("Setup Tiers/Stages")
-        self._setup_tiers_button.setCheckable(True)
-        self._setup_tiers_button.setChecked(len(self._map_tiers) > 1 or "map_tiers" in settings)
-        map_asset_layout.addWidget(self._setup_tiers_button)
-        self._multi_map_group = QGroupBox("Multi-Map Setup")
-        multi_map_layout = QVBoxLayout(self._multi_map_group)
-        tier_count_layout = QHBoxLayout()
-        tier_count_layout.addWidget(QLabel("Stages:"))
-        self._tier_count_spinbox = QSpinBox()
-        self._tier_count_spinbox.setRange(1, MAX_MAP_TIERS)
-        self._tier_count_spinbox.setValue(len(self._map_tiers))
-        tier_count_layout.addWidget(self._tier_count_spinbox)
-        tier_count_layout.addStretch(1)
-        multi_map_layout.addLayout(tier_count_layout)
-        self._tier_rows_container = QWidget()
-        self._tier_rows_layout = QVBoxLayout(self._tier_rows_container)
-        self._tier_rows_layout.setContentsMargins(0, 0, 0, 0)
-        self._tier_rows_layout.setSpacing(6)
-        multi_map_layout.addWidget(self._tier_rows_container)
-        self._multi_map_group.setVisible(self._setup_tiers_button.isChecked())
-        map_asset_layout.addWidget(self._multi_map_group)
-        map_file_layout.addWidget(map_asset_group)
-        right_v_layout.addWidget(map_file_group)
-        grid_group = QGroupBox("Grid Settings"); grid_form_layout = QFormLayout(grid_group); grid_form_layout.setSpacing(8)
-        self._show_grid_checkbox = QCheckBox(); grid_form_layout.addRow("Show Grid:", self._show_grid_checkbox)
-        self._grid_size_spinbox = QSpinBox(); self._grid_size_spinbox.setRange(10, 500); self._grid_size_spinbox.setSingleStep(1); self._grid_size_spinbox.setSuffix(" px"); grid_form_layout.addRow("Size:", self._grid_size_spinbox)
-        self._grid_offset_x_spinbox = QSpinBox(); self._grid_offset_x_spinbox.setRange(-MAX_GRID_OFFSET, MAX_GRID_OFFSET); self._grid_offset_x_spinbox.setSingleStep(1); self._grid_offset_x_spinbox.setSuffix(" px"); grid_form_layout.addRow("Offset X:", self._grid_offset_x_spinbox)
-        self._grid_offset_y_spinbox = QSpinBox(); self._grid_offset_y_spinbox.setRange(-MAX_GRID_OFFSET, MAX_GRID_OFFSET); self._grid_offset_y_spinbox.setSingleStep(1); self._grid_offset_y_spinbox.setSuffix(" px"); grid_form_layout.addRow("Offset Y:", self._grid_offset_y_spinbox)
-        self._add_fog_checkbox = QCheckBox(); grid_form_layout.addRow("Add Fog:", self._add_fog_checkbox)
-        self._add_difficult_terrain_checkbox = QCheckBox(); grid_form_layout.addRow("Add Difficult Terrain:", self._add_difficult_terrain_checkbox)
-        self._fog_mode_combo = QComboBox()
-        self._fog_mode_combo.addItem(FOG_MODE_LABELS[FOG_MODE_HIDE_TOKEN], FOG_MODE_HIDE_TOKEN)
-        self._fog_mode_combo.addItem(FOG_MODE_LABELS[FOG_MODE_ALL], FOG_MODE_ALL)
-        self._fog_mode_combo.setStyleSheet(
-            "QComboBox { background-color: #4b5563; color: #ffffff; border: 1px solid #707070; padding: 4px 8px; }"
-            "QComboBox QAbstractItemView { background-color: #374151; color: #ffffff; selection-background-color: #2563eb; }"
-        )
-        grid_form_layout.addRow("Fog Type:", self._fog_mode_combo)
-        self._fog_color_button = QPushButton("Choose Color")
-        grid_form_layout.addRow("Fog Color:", self._fog_color_button)
-        right_v_layout.addWidget(grid_group)
-        token_group = QGroupBox("Available Tokens (Drag to Preview / Right-Click to Edit Profile)"); token_layout = QVBoxLayout(token_group)
-        browse_token_button = QPushButton("Browse Token...")
-        browse_token_button.setToolTip("Add token image files to the project asset bin.")
-        token_layout.addWidget(browse_token_button)
-        self._token_asset_list = DraggableTokenListWidget()
-        self._token_asset_list.setIconSize(PREVIEW_TOKEN_DISPLAY_SIZE) # Use shared constant
-        self._token_asset_list.setMinimumHeight(150)
-        self._token_asset_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        token_layout.addWidget(self._token_asset_list)
-        right_v_layout.addWidget(token_group, 1)
-        music_group = QGroupBox("Battle Music"); music_v_layout = QVBoxLayout(music_group); music_h_layout = QHBoxLayout()
-        self._battle_music_label = QLabel("Music: None"); self._battle_music_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred); self._battle_music_label.setWordWrap(True)
-        select_music_button = QPushButton("Select Music..."); remove_music_button = QPushButton("Remove"); remove_music_button.setToolTip("Clear selected battle music")
-        music_h_layout.addWidget(self._battle_music_label); music_h_layout.addWidget(select_music_button); music_h_layout.addWidget(remove_music_button); music_v_layout.addLayout(music_h_layout)
-        music_asset_group = QGroupBox("Music Assets (Double-Click to Use)")
-        music_asset_layout = QVBoxLayout(music_asset_group)
-        self._music_asset_list = QListWidget()
-        self._music_asset_list.setMinimumHeight(90)
-        music_asset_layout.addWidget(self._music_asset_list)
-        music_v_layout.addWidget(music_asset_group)
-        music_volume_layout = QFormLayout()
-        self._battle_music_volume_spinbox = QSpinBox()
-        self._battle_music_volume_spinbox.setRange(0, 100)
-        self._battle_music_volume_spinbox.setSuffix(" %")
-        self._battle_music_volume_spinbox.setValue(int(round(self._battle_music_volume * 100.0)))
-        music_volume_layout.addRow("Volume:", self._battle_music_volume_spinbox)
-        self._battle_music_loop_checkbox = QCheckBox("Replay when finished")
-        self._battle_music_loop_checkbox.setChecked(self._battle_music_loop)
-        music_volume_layout.addRow("Loop:", self._battle_music_loop_checkbox)
-        music_v_layout.addLayout(music_volume_layout)
-        right_v_layout.addWidget(music_group)
-        right_v_layout.addStretch(0)
-        right_scroll_area.setWidget(right_panel)
-        top_h_layout.addWidget(right_scroll_area, 1)
-        main_layout.addLayout(top_h_layout)
-        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        main_layout.addWidget(button_box)
-
-        browse_map_button.clicked.connect(self._browse_map)
-        self._map_drop_field.mapDropped.connect(self._set_map_path_on_ui)
-        select_music_button.clicked.connect(self._select_battle_music)
-        remove_music_button.clicked.connect(self._remove_battle_music)
-        browse_token_button.clicked.connect(self._browse_token_assets)
-        button_box.accepted.connect(self.accept); button_box.rejected.connect(self.reject)
-        self._show_grid_checkbox.stateChanged.connect(self._update_grid_settings_from_ui)
-        self._grid_size_spinbox.valueChanged.connect(self._update_grid_settings_from_ui)
-        self._grid_offset_x_spinbox.valueChanged.connect(self._update_grid_settings_from_ui)
-        self._grid_offset_y_spinbox.valueChanged.connect(self._update_grid_settings_from_ui)
-        self._add_fog_checkbox.stateChanged.connect(self._update_fog_tool_from_ui)
-        self._add_difficult_terrain_checkbox.stateChanged.connect(self._update_difficult_terrain_tool_from_ui)
-        self._fog_mode_combo.currentIndexChanged.connect(self._update_fog_tool_from_ui)
-        self._fog_color_button.clicked.connect(self._choose_fog_color)
-        self._battle_music_volume_spinbox.valueChanged.connect(self._update_battle_music_volume_from_ui)
-        self._battle_music_loop_checkbox.stateChanged.connect(self._update_battle_music_loop_from_ui)
+        self._preview_label.setTokenAssetLookup(self._find_token_asset_path)
+        self._preview_label.setMapAssetLookup(self._find_map_asset_path)
         self._preview_label.tokenPlaced.connect(self._handle_token_placed_on_preview)
         self._preview_label.tokenRemoved.connect(self._handle_token_removed_from_preview)
+        self._preview_label.mapDropped.connect(self._set_map_path_on_ui)
         self._preview_label.zoomChanged.connect(self._update_preview_zoom_label)
-        self._preview_zoom_out_button.clicked.connect(self._preview_label.zoomOut)
-        self._preview_zoom_in_button.clicked.connect(self._preview_label.zoomIn)
-        self._preview_zoom_fit_button.clicked.connect(self._preview_label.resetZoom)
+        zoom = QHBoxLayout()
+        zoom.setSpacing(4)
+        self._preview_zoom_out_button = _button("−", self._preview_label.zoomOut)
+        self._preview_zoom_out_button.setAccessibleName("Zoom out")
+        self._preview_zoom_label = QLabel("100%")
+        self._preview_zoom_label.setFont(theme_tokens.ui_font(11, tabular=True))
+        self._preview_zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._preview_zoom_label.setFixedWidth(self._preview_zoom_label.fontMetrics().horizontalAdvance("800%") + 8)
+        self._preview_zoom_in_button = _button("+", self._preview_label.zoomIn)
+        self._preview_zoom_in_button.setAccessibleName("Zoom in")
+        self._preview_zoom_fit_button = _button("Fit", self._preview_label.resetZoom)
+        for widget in (self._preview_zoom_out_button, self._preview_zoom_label,
+                       self._preview_zoom_in_button, self._preview_zoom_fit_button):
+            zoom.addWidget(widget)
+        zoom.addWidget(_HelpButton("Map navigation", "Scroll to zoom. Middle-drag to pan when zoomed in. "
+                                    "Click a placed token to remove it.", dark=True))
+        self._toolbar.addLayout(zoom)
+        bezel = WalnutFrame(oiled=True)
+        inset = QVBoxLayout(bezel)
+        inset.setContentsMargins(0, 0, 0, 0)
+        inset.addWidget(self._preview_label)
+        stage_layout.addWidget(bezel, 1)
+        layout.addWidget(stage, 1)
+
+        trays = QHBoxLayout()
+        token_frame, token_layout = self._asset_tray("Available Tokens")
+        self._browse_token_button = _button("Browse Token…", self._browse_token_assets)
+        self._browse_token_button.setToolTip("Add token image files to the project asset bin.")
+        self._token_asset_list = DraggableTokenListWidget()
+        self._token_asset_list.setFont(theme_tokens.ui_font(11))
+        self._token_asset_list.setAccessibleName("Available Tokens")
+        self._token_asset_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._token_asset_list.customContextMenuRequested.connect(self._show_token_list_context_menu)
+        self._token_asset_list.itemActivated.connect(self._activate_token_item)
+        self._token_asset_list.itemDoubleClicked.connect(self._activate_token_item)
+        token_layout.addWidget(self._token_asset_list)
+        token_layout.addWidget(self._browse_token_button, alignment=Qt.AlignmentFlag.AlignHCenter)
+        trays.addWidget(token_frame, 1)
+
+        map_frame, map_layout = self._asset_tray("Battle Map Assets")
+
+        self._map_asset_list = DraggableMapImageListWidget()
+        self._map_asset_list.setAccessibleName("Battle Map Assets")
+        self._map_asset_list.itemClicked.connect(self._set_map_from_asset_item)
         self._map_asset_list.itemDoubleClicked.connect(self._set_map_from_asset_item)
-        self._setup_tiers_button.toggled.connect(self._multi_map_group.setVisible)
-        self._tier_count_spinbox.valueChanged.connect(self._set_tier_count)
-        self._music_asset_list.itemDoubleClicked.connect(self._set_music_from_asset_item)
+        self._map_asset_list.itemActivated.connect(self._set_map_from_asset_item)
+        map_layout.addWidget(self._map_asset_list)
+        trays.addWidget(map_frame, 1)
+        layout.addLayout(trays)
+        QWidget.setTabOrder(self._preview_zoom_fit_button, self._preview_label)
+        return frame
 
-        self.populate_map_asset_list()
-        self._rebuild_tier_rows()
-        self.populate_music_asset_list()
-        self.populate_token_list(self._available_token_paths)
-        self._refresh_placed_token_size_cache()
-        self._set_initial_settings_on_ui(settings) 
-        self._update_preview_zoom_label(self._preview_label.getZoomLevel())
-        self.adjustSize()
-        install_dialog_geometry_persistence(self, "encounter_setup")
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_toolbar"):
+            narrow = self.width() < 990
+            self._toolbar.setDirection(QBoxLayout.Direction.TopToBottom if narrow
+                                       else QBoxLayout.Direction.LeftToRight)
 
-    # ... (All other methods of EncounterSetupDialog: populate_token_list, _handle_token_placed_on_preview,
-    #      _handle_token_removed_from_preview, _browse_map, _set_map_path_on_ui, _select_battle_music,
-    #      _remove_battle_music, _update_battle_music_label_ui, _update_grid_settings_from_ui,
-    #      _set_initial_settings_on_ui, get_settings, _show_token_list_context_menu, _edit_token_profile
-    #      should be the same as in the previous full version you provided.)
-    #      I'll re-paste them for completeness below this __init__ method.
+    def _asset_tray(self, title):
+        frame = ForestBaizeTray(lined=True)
+        frame.setContentsMargins(14, 12, 14, 12)
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        heading = QLabel(title)
+        heading.setFont(theme_tokens.display_font(14))
+        heading.setStyleSheet(f"color: {theme_tokens.INK_ON_DARK}; background: transparent;")
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(heading)
+        if title == "Available Tokens":
+            row.addWidget(_HelpButton(title, "Drag a token onto the map or double-click to arm placement. "
+                                      "Right-click a token here to edit its shared profile.", dark=True))
+        row.addStretch()
+        layout.addLayout(row)
+        return frame, layout
+
+    def _build_inspector(self):
+        frame = LedgerSheet()
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(21, 16, 15, 16)
+        content = QWidget()
+        cards = QVBoxLayout(content)
+        cards.setContentsMargins(0, 0, 6, 0)
+        cards.setSpacing(10)
+        for index, build in enumerate((self._build_map_card, self._build_grid_card,
+                                       self._build_fog_card, self._build_music_card)):
+            if index:
+                cards.addWidget(BrassDivider())
+            section = build()
+            section.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            cards.addWidget(section)
+        self._inspector_scroll = _vertical_scroll(content)
+        self._inspector_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        layout.addWidget(self._inspector_scroll)
+        frame.setFixedWidth(438)
+        return frame
+
+    def _build_map_card(self):
+        card = _SettingsSection("Map & Stages")
+        self._map_path_label = _ElidedLabel("No map selected")
+        self._map_path_label.setStyleSheet(f"color: {theme_tokens.INK_ON_PARCHMENT}; background: transparent;")
+        self._browse_map_button = _button("Browse Map…", self._browse_map)
+        self._map_drop_field = MapImageDropField(self._map_path_label, self._browse_map_button)
+        self._map_drop_field.mapDropped.connect(self._set_map_path_on_ui)
+        card.content_layout.addWidget(self._map_drop_field)
+
+        switcher = QHBoxLayout()
+        self._stage_switcher = _StageSwitcher()
+        self._stage_switcher.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._stage_switcher.setMinimumContentsLength(9)
+        self._stage_switcher.setMinimumWidth(125)
+        self._stage_switcher.currentIndexChanged.connect(self._stage_combo_changed)
+        self._manage_stages_button = _button("Manage Stages…", self._open_stage_manager)
+        switcher.addWidget(self._stage_switcher, 1)
+        switcher.addWidget(self._manage_stages_button)
+        card.content_layout.addLayout(switcher)
+        return card
+
+    def _build_grid_card(self):
+        card = _SettingsSection("Grid Settings")
+        self._show_grid_checkbox = _EncounterCheckBox("Show Grid", surface="light")
+        self._show_grid_checkbox.toggled.connect(self._update_grid_settings_from_ui)
+        form = QGridLayout()
+        form.addWidget(self._show_grid_checkbox, 0, 0, 1, 2)
+        form.setHorizontalSpacing(8)
+        for attr, title, limits in (
+            ("_grid_size_spinbox", "Size", (10, 500)),
+            ("_grid_offset_x_spinbox", "Offset X", (-MAX_GRID_OFFSET, MAX_GRID_OFFSET)),
+            ("_grid_offset_y_spinbox", "Offset Y", (-MAX_GRID_OFFSET, MAX_GRID_OFFSET)),
+        ):
+            spin = QSpinBox()
+            spin.setRange(*limits)
+            spin.setSuffix(" px")
+            spin.setAccessibleName(title)
+            spin.valueChanged.connect(self._update_grid_settings_from_ui)
+            setattr(self, attr, spin)
+            row, col = {"Size": (0, 2), "Offset X": (1, 0), "Offset Y": (1, 2)}[title]
+            label = QLabel(title)
+            label.setBuddy(spin)
+            form.addWidget(label, row, col)
+            form.addWidget(spin, row, col + 1)
+        card.content_layout.addLayout(form)
+        return card
+
+    def _build_fog_card(self):
+        card = _SettingsSection("Fog & Terrain", "Left-drag to paint, right-drag to erase. Only one brush "
+                                "is active at a time. Hide Token conceals tokens. All conceals the map too.")
+        brushes = QHBoxLayout()
+        self._add_fog_checkbox = _EncounterCheckBox("Add Fog", surface="light")
+        self._add_difficult_terrain_checkbox = _EncounterCheckBox("Difficult Terrain", surface="light")
+        self._add_fog_checkbox.toggled.connect(self._update_fog_tool_from_ui)
+        self._add_difficult_terrain_checkbox.toggled.connect(self._update_difficult_terrain_tool_from_ui)
+        brushes.addWidget(self._add_fog_checkbox)
+        brushes.addWidget(self._add_difficult_terrain_checkbox)
+        card.content_layout.addLayout(brushes)
+
+        form = QFormLayout()
+        form.setVerticalSpacing(4)
+        self._fog_mode_combo = QComboBox()
+        self._fog_mode_combo.setAccessibleName("Fog Mode")
+        for mode in (FOG_MODE_HIDE_TOKEN, FOG_MODE_ALL):
+            self._fog_mode_combo.addItem(FOG_MODE_LABELS[mode], mode)
+        self._fog_mode_combo.currentIndexChanged.connect(self._update_fog_tool_from_ui)
+        form.addRow("Fog Mode", self._fog_mode_combo)
+        self._fog_color_swatch = QLabel()
+        self._fog_color_swatch.setFixedSize(22, 22)
+        self._fog_color_button = _button("#000000", self._choose_fog_color)
+        self._fog_color_button.setToolTip("Choose Fog Color")
+        colors = QHBoxLayout()
+        colors.setSpacing(8)
+        colors.addWidget(self._fog_color_swatch)
+        colors.addWidget(self._fog_color_button)
+        colors.addStretch()
+        form.addRow("Fog Color", colors)
+        card.content_layout.addLayout(form)
+        return card
+
+    def _build_music_card(self):
+        card = _SettingsSection("Battle Music")
+        track = QHBoxLayout()
+        self._battle_music_label = _ElidedLabel("No track selected")
+        self._battle_music_label.setStyleSheet(
+            f"background: {theme_tokens.PARCHMENT_INPUT}; padding: 3px 6px;"
+            f" border: 1px solid {theme_tokens.PARCHMENT_CONTROL_EDGE}; border-radius: 3px;"
+        )
+        self._select_music_button = _button("Select…", self._select_battle_music)
+        self._remove_music_button = _button("Remove", self._remove_battle_music)
+        track.addWidget(self._battle_music_label, 1)
+        track.addWidget(self._select_music_button)
+        track.addWidget(self._remove_music_button)
+        card.content_layout.addLayout(track)
+
+        volume = QGridLayout()
+        self._battle_music_volume_slider = VolumeDial()
+        self._battle_music_volume_slider.setValue(round(self._battle_music_volume * 100))
+        self._volume_label = QLabel()
+        self._volume_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._volume_label.setFixedWidth(58)
+        self._volume_label.setText(f"{self._battle_music_volume_slider.value()}%")
+        self._battle_music_volume_slider.valueChanged.connect(self._update_battle_music_volume_from_ui)
+        caption = QHBoxLayout()
+        caption.addWidget(QLabel("Volume"))
+        caption.addWidget(_HelpButton("Volume", VolumeDial.HELP))
+        caption.addStretch()
+        volume.addLayout(caption, 0, 0)
+        volume.addWidget(self._volume_label, 0, 1)
+        volume.addWidget(self._battle_music_volume_slider, 0, 2, 2, 1)
+        self._battle_music_loop_checkbox = _EncounterCheckBox("Replay when finished", surface="light")
+        self._battle_music_loop_checkbox.setChecked(self._battle_music_loop)
+        self._battle_music_loop_checkbox.toggled.connect(self._update_battle_music_loop_from_ui)
+        volume.addWidget(self._battle_music_loop_checkbox, 1, 0, 1, 2)
+        card.content_layout.addLayout(volume)
+        return card
 
     @pyqtSlot(float)
     def _update_preview_zoom_label(self, zoom_level: float):
@@ -1576,7 +1992,10 @@ class EncounterSetupDialog(QDialog):
         self._update_grid_settings_from_ui()
         self._fog_squares = self._preview_label.getFogSquares()
         self._difficult_terrain_squares = self._preview_label.getDifficultTerrainSquares()
+        tier.pop("fog_mode", None)
+        tier.pop("fog_color", None)
         tier.update({
+            **self._stage_brush_settings({"fog_mode": self._fog_mode, "fog_color": self._fog_color}),
             "map_path": self._map_path,
             "show_grid": self._show_grid,
             "grid_size": self._grid_size,
@@ -1598,122 +2017,249 @@ class EncounterSetupDialog(QDialog):
         self._difficult_terrain_squares = list(tier.get("difficult_terrain_squares", []))
         self._placed_tokens = [dict(token) for token in tier.get("tokens", [])]
 
-        self._show_grid_checkbox.blockSignals(True); self._show_grid_checkbox.setChecked(self._show_grid); self._show_grid_checkbox.blockSignals(False)
-        self._grid_size_spinbox.blockSignals(True); self._grid_size_spinbox.setValue(self._grid_size); self._grid_size_spinbox.blockSignals(False)
-        self._grid_offset_x_spinbox.blockSignals(True); self._grid_offset_x_spinbox.setValue(self._grid_offset_x); self._grid_offset_x_spinbox.blockSignals(False)
-        self._grid_offset_y_spinbox.blockSignals(True); self._grid_offset_y_spinbox.setValue(self._grid_offset_y); self._grid_offset_y_spinbox.blockSignals(False)
+        for control, setter, value in (
+            (self._show_grid_checkbox, self._show_grid_checkbox.setChecked, self._show_grid),
+            (self._grid_size_spinbox, self._grid_size_spinbox.setValue, self._grid_size),
+            (self._grid_offset_x_spinbox, self._grid_offset_x_spinbox.setValue, self._grid_offset_x),
+            (self._grid_offset_y_spinbox, self._grid_offset_y_spinbox.setValue, self._grid_offset_y),
+            (self._fog_mode_combo, self._fog_mode_combo.setCurrentIndex,
+             self._fog_mode_combo.findData(tier.get("fog_mode", DEFAULT_FOG_MODE))),
+        ):
+            with QSignalBlocker(control):
+                setter(value)
+        self._fog_color = tier.get("fog_color", DEFAULT_FOG_COLOR)
+        self._refresh_fog_color_button()
+        self._update_fog_tool_from_ui()
         self._set_map_path_on_ui(self._map_path, save_to_tier=False)
         self._update_grid_settings_from_ui()
         self._preview_label.updateFogSquares(self._fog_squares)
         self._preview_label.updateDifficultTerrainSquares(self._difficult_terrain_squares)
         self._refresh_placed_token_size_cache()
         self._preview_label.updatePlacedTokens(self._placed_tokens)
-        self._refresh_tier_row_selection()
+        self._refresh_stage_selection()
 
-    def _clear_tier_rows(self):
-        while self._tier_rows_layout.count():
-            item = self._tier_rows_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
+    def _stage_label(self, index, tier):
+        stage = f"Stage {index + 1}"
+        name = tier["name"]
+        if tier["id"] in self._custom_stage_name_ids:
+            return name if name == stage else f"{stage} · {name}"
+        if name == stage:
+            name = os.path.splitext(os.path.basename(tier["map_path"]))[0]
+        return f"{stage} · {name}" if name else stage
+
+    def _rebuild_stage_tabs(self):
+        with QSignalBlocker(self._stage_tabs), QSignalBlocker(self._stage_switcher):
+            while self._stage_tabs.count():
+                self._stage_tabs.removeTab(0)
+            self._stage_switcher.clear()
+            for index, tier in enumerate(self._map_tiers):
+                label = self._stage_label(index, tier)
+                filename = os.path.basename(tier["map_path"])
+                tooltip = f"{label}\n{filename}" if filename else label
+                self._stage_tabs.addTab(label)
+                self._stage_tabs.setTabData(index, tier["id"])
+                self._stage_tabs.setTabToolTip(index, tooltip)
+                self._stage_switcher.addItem(label, tier["id"])
+                self._stage_switcher.setItemData(index, tooltip, Qt.ItemDataRole.ToolTipRole)
+        self._stage_overflow_button.setText(f"Stages ({len(self._map_tiers)})")
+        self._stage_overflow_button.setMinimumWidth(self._stage_overflow_button.sizeHint().width())
+        self._refresh_stage_selection()
+
+    def _refresh_stage_selection(self):
+        active_index = self._map_tiers.index(self._get_active_tier_data())
+        count = len(self._map_tiers)
+        active_label = self._stage_label(active_index, self._map_tiers[active_index])
+        stages_label = "Stage" if count == 1 else "Stages"
+        self._stage_switcher.setAccessibleName(f"{count} {stages_label} · Active: {active_label}")
+        self._stage_switcher.setToolTip(self._stage_tabs.tabToolTip(active_index))
+        with QSignalBlocker(self._stage_tabs), QSignalBlocker(self._stage_switcher):
+            self._stage_tabs.setCurrentIndex(active_index)
+            self._stage_switcher.setCurrentIndex(active_index)
+        self._stage_switcher.update()
+        for tier_id, field in self._tier_row_widgets.items():
+            field.setSelected(tier_id == self._active_tier_id)
+        if self._stage_manager is not None:
+            self._stage_add_button.setEnabled(count < MAX_MAP_TIERS)
+            self._stage_remove_button.setEnabled(count > 1)
+            self._stage_up_button.setEnabled(active_index > 0)
+            self._stage_down_button.setEnabled(active_index < count - 1)
+            self._manager_selection.setText(f"Active: Stage {active_index + 1}")
+
+    def _stage_tab_changed(self, index):
+        if index >= 0:
+            self._select_tier(self._stage_tabs.tabData(index))
+
+    def _stage_combo_changed(self, index):
+        if index >= 0:
+            self._select_tier(self._stage_switcher.itemData(index))
+
+    def _build_stage_manager(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Manage Stages")
+        dialog.resize(680, 620)
+        dialog.setMinimumSize(570, 350)
+        leather = LeatherFrame()
+        outer = QVBoxLayout(dialog)
+        outer.addWidget(leather)
+        layout = QVBoxLayout(leather)
+        layout.setContentsMargins(0, 0, 0, 0)
+        card = ParchmentCard(title="Encounter Stages")
+        self._manager_selection = QLabel()
+        card.content_layout.addWidget(self._manager_selection)
+        rows = QWidget()
+        self._tier_rows_layout = QVBoxLayout(rows)
+        self._tier_rows_layout.setContentsMargins(0, 0, 2, 0)
+        self._tier_rows_layout.setSpacing(4)
+        self._manager_scroll = _vertical_scroll(rows)
+        card.content_layout.addWidget(self._manager_scroll, 1)
+        layout.addWidget(card, 1)
+
+        toolbar = QHBoxLayout()
+        self._stage_add_button = _button("Add", self._add_stage, icon_name="plus")
+        self._stage_remove_button = _button("Remove", self._remove_stage, variant="destructive")
+        self._stage_up_button = _button("Move Up", partial(self._move_stage, -1), icon_name="move-up")
+        self._stage_down_button = _button("Move Down", partial(self._move_stage, 1), icon_name="move-down")
+        done = _button("Done", dialog.accept, variant="primary")
+        for button in (self._stage_add_button, self._stage_remove_button,
+                       self._stage_up_button, self._stage_down_button, done):
+            button.setAutoDefault(False)
+            button.setDefault(False)
+            if button is done:
+                toolbar.addStretch()
+            toolbar.addWidget(button)
+        layout.addLayout(toolbar)
+        apply_v13_theme(dialog)
+        return dialog
+
+    def _open_stage_manager(self):
+        if self._stage_manager is None:
+            self._stage_manager = self._build_stage_manager()
+        self._rebuild_tier_rows()
+        self._tier_rows_layout.activate()
+        self._manager_scroll.ensureWidgetVisible(self._tier_row_widgets[self._active_tier_id])
+        self._tier_row_widgets[self._active_tier_id].setFocus()
+        self._stage_manager.exec()
 
     def _rebuild_tier_rows(self):
-        self._clear_tier_rows()
+        if self._stage_manager is None:
+            return
         self._tier_row_widgets.clear()
+        while self._tier_rows_layout.count():
+            widget = self._tier_rows_layout.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
         for index, tier in enumerate(self._map_tiers):
-            tier_id = str(tier.get("id") or f"tier_{index + 1}")
-            tier["id"] = tier_id
-            row = QWidget(self._tier_rows_container)
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(6)
-            name_edit = QLineEdit(str(tier.get("name") or f"Stage {index + 1}"))
-            name_edit.setMinimumWidth(90)
-            name_edit.editingFinished.connect(partial(self._update_tier_name_from_row, tier_id, name_edit))
-            drop_field = TierMapDropField(tier_id)
-            drop_field.setMapPath(str(tier.get("map_path", "")))
-            drop_field.selected.connect(partial(self._select_tier, tier_id))
-            drop_field.mapDropped.connect(partial(self._set_tier_map_path, tier_id))
-            import_button = QPushButton("Import Map...")
-            import_button.clicked.connect(partial(self._browse_tier_map, tier_id))
-            select_button = QPushButton("Select")
-            select_button.clicked.connect(partial(self._select_tier, tier_id))
-            row_layout.addWidget(name_edit, 1)
-            row_layout.addWidget(drop_field, 2)
-            row_layout.addWidget(import_button)
-            row_layout.addWidget(select_button)
+            tier_id = tier["id"]
+            row = QWidget()
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(0, 0, 0, 0)
+            number = QLabel(f"{index + 1:02d}")
+            number.setFont(theme_tokens.ui_font(tabular=True))
+            number.setFixedWidth(number.fontMetrics().horizontalAdvance("00"))
+            name = QLineEdit(tier["name"])
+            name.setAccessibleName(f"Stage {index + 1} name")
+            name.editingFinished.connect(partial(self._update_tier_name, tier, name))
+            drop = TierMapDropField(tier_id)
+            drop.setMapPath(tier["map_path"])
+            drop.selected.connect(partial(self._select_tier, tier_id))
+            drop.mapDropped.connect(partial(self._set_tier_map_path, tier_id))
+            browse = _button("Browse Map…", partial(self._browse_tier_map, tier_id))
+            browse.setAccessibleName(f"Browse map for Stage {index + 1}")
+            browse.setAutoDefault(False)
+            browse.setDefault(False)
+            layout.addWidget(number)
+            layout.addWidget(name, 2)
+            layout.addWidget(drop, 3)
+            layout.addWidget(browse)
             self._tier_rows_layout.addWidget(row)
-            self._tier_row_widgets[tier_id] = {"row": row, "name": name_edit, "drop": drop_field}
-        self._tier_rows_layout.addStretch(1)
-        self._refresh_tier_row_selection()
+            self._tier_row_widgets[tier_id] = drop
+        self._tier_rows_layout.addStretch()
+        self._refresh_stage_selection()
 
-    def _refresh_tier_row_selection(self):
-        for tier_id, widgets in self._tier_row_widgets.items():
-            drop = widgets.get("drop")
-            if isinstance(drop, TierMapDropField):
-                drop.setSelected(tier_id == self._active_tier_id)
+    def _update_tier_name(self, tier, field):
+        if tier in self._map_tiers:
+            entered = field.text().strip()
+            default_name = f"Stage {self._map_tiers.index(tier) + 1}"
+            if entered:
+                if entered != tier["name"]:
+                    self._custom_stage_name_ids.add(tier["id"])
+                tier["name"] = entered
+            else:
+                self._custom_stage_name_ids.discard(tier["id"])
+                tier["name"] = default_name
+            field.setText(tier["name"])
+            self._rebuild_stage_tabs()
 
-    def _update_tier_name_from_row(self, tier_id: str, name_edit: QLineEdit):
-        for tier in self._map_tiers:
-            if tier.get("id") == tier_id:
-                name = name_edit.text().strip()
-                tier["name"] = name or f"Stage {self._map_tiers.index(tier) + 1}"
-                name_edit.setText(tier["name"])
-                return
-
-    @pyqtSlot(int)
-    def _set_tier_count(self, count: int):
-        self._save_current_preview_to_active_tier()
-        target_count = max(1, min(MAX_MAP_TIERS, int(count)))
-        while len(self._map_tiers) < target_count:
-            next_index = len(self._map_tiers) + 1
-            self._map_tiers.append({
-                "id": f"tier_{next_index}",
-                "name": f"Stage {next_index}",
-                "map_path": "",
-                "show_grid": self._show_grid,
-                "grid_size": self._grid_size,
-                "grid_offset_x": self._grid_offset_x,
-                "grid_offset_y": self._grid_offset_y,
-                "tokens": [],
-                "fog_squares": [],
-                "difficult_terrain_squares": [],
-            })
-        if len(self._map_tiers) > target_count:
-            self._map_tiers = self._map_tiers[:target_count]
-            if not any(tier.get("id") == self._active_tier_id for tier in self._map_tiers):
-                self._active_tier_id = self._map_tiers[-1]["id"]
-                self._load_active_tier_to_preview()
-        self._rebuild_tier_rows()
-
-    def _select_tier(self, tier_id: str):
-        if tier_id == self._active_tier_id:
-            self._refresh_tier_row_selection()
-            return
-        if not any(tier.get("id") == tier_id for tier in self._map_tiers):
+    def _add_stage(self):
+        if len(self._map_tiers) >= MAX_MAP_TIERS:
             return
         self._save_current_preview_to_active_tier()
-        self._active_tier_id = tier_id
+        tier = self._default_tier_from_settings({
+            "map_path": "", "show_grid": self._show_grid,
+            "grid_size": self._grid_size, "grid_offset_x": self._grid_offset_x,
+            "grid_offset_y": self._grid_offset_y,
+        })
+        tier.update(id=uuid4().hex, name=f"Stage {len(self._map_tiers) + 1}")
+        self._map_tiers.append(tier)
+        self._active_tier_id = tier["id"]
+        self._stage_order_changed()
         self._load_active_tier_to_preview()
 
-    def _set_tier_map_path(self, tier_id: str, path: str):
-        if not path:
+    def _remove_stage(self):
+        if len(self._map_tiers) <= 1:
             return
-        if tier_id != self._active_tier_id:
-            self._select_tier(tier_id)
-        self._set_map_path_on_ui(path)
-        widgets = self._tier_row_widgets.get(tier_id, {})
-        drop = widgets.get("drop")
-        if isinstance(drop, TierMapDropField):
-            drop.setMapPath(path)
+        default_ids = self._default_stage_name_ids()
+        index = self._map_tiers.index(self._get_active_tier_data())
+        self._map_tiers.pop(index)
+        self._active_tier_id = self._map_tiers[min(index, len(self._map_tiers) - 1)]["id"]
+        self._stage_order_changed(default_ids)
+        self._load_active_tier_to_preview()
 
-    def _browse_tier_map(self, tier_id: str):
-        current_tier = next((tier for tier in self._map_tiers if tier.get("id") == tier_id), {})
-        current_path = current_tier.get("map_path") if isinstance(current_tier, dict) else ""
-        current_dir = os.path.dirname(current_path) if current_path and os.path.exists(os.path.dirname(current_path)) else ""
-        file_name, _ = QFileDialog.getOpenFileName(self, "Select Tier Map Image", current_dir, "Images (*.png *.jpg *.jpeg *.webp *.bmp)")
-        if file_name:
-            self._set_tier_map_path(tier_id, file_name)
+    def _move_stage(self, delta):
+        index = self._map_tiers.index(self._get_active_tier_data())
+        new_index = index + delta
+        if 0 <= new_index < len(self._map_tiers):
+            default_ids = self._default_stage_name_ids()
+            self._map_tiers.insert(new_index, self._map_tiers.pop(index))
+            self._stage_order_changed(default_ids)
+
+    def _default_stage_name_ids(self):
+        return {
+            tier["id"] for tier in self._map_tiers
+            if tier["id"] not in self._custom_stage_name_ids
+        }
+
+    def _stage_order_changed(self, default_ids=()):
+        for index, tier in enumerate(self._map_tiers, start=1):
+            if tier["id"] in default_ids:
+                tier["name"] = f"Stage {index}"
+        self._rebuild_stage_tabs()
+        self._rebuild_tier_rows()
+        if self._stage_manager is not None:
+            self._tier_rows_layout.activate()
+            self._manager_scroll.ensureWidgetVisible(self._tier_row_widgets[self._active_tier_id])
+
+    def _select_tier(self, tier_id):
+        if tier_id != self._active_tier_id and any(tier["id"] == tier_id for tier in self._map_tiers):
+            self._save_current_preview_to_active_tier()
+            self._active_tier_id = tier_id
+            self._load_active_tier_to_preview()
+
+    def _set_tier_map_path(self, tier_id, path):
+        if path:
+            self._select_tier(tier_id)
+            self._set_map_path_on_ui(path)
+
+    def _browse_tier_map(self, tier_id):
+        tier = next(tier for tier in self._map_tiers if tier["id"] == tier_id)
+        current_dir = os.path.dirname(tier["map_path"])
+        path, _ = QFileDialog.getOpenFileName(
+            self._stage_manager or self, "Select Stage Map Image", current_dir,
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
+        )
+        if path:
+            self._set_tier_map_path(tier_id, path)
 
     def _normalize_token_size_squares(self, raw_size: Union[int, str, None]) -> int:
         try:
@@ -1747,6 +2293,30 @@ class EncounterSetupDialog(QDialog):
             "visual_fit_mode": profile['visual_fit_mode'],
         }
 
+    def _find_token_asset_path(self, path: str) -> str:
+        if path in self._available_token_paths or path in self.token_profiles:
+            return path
+        resolved = os.path.normcase(os.path.realpath(path))
+        return next(
+            (candidate for candidate in (*self._available_token_paths, *self.token_profiles)
+             if candidate and os.path.normcase(os.path.realpath(candidate)) == resolved),
+            "",
+        )
+
+    def _find_map_asset_path(self, path: str) -> str:
+        candidates = []
+        if self.asset_bin and hasattr(self.asset_bin, "get_image_asset_paths"):
+            candidates.extend(self.asset_bin.get_image_asset_paths())
+        candidates.extend(tier.get("map_path", "") for tier in self._map_tiers)
+        if path in candidates:
+            return path
+        resolved = os.path.normcase(os.path.realpath(path))
+        return next(
+            (candidate for candidate in candidates
+             if candidate and os.path.normcase(os.path.realpath(candidate)) == resolved),
+            "",
+        )
+
     def _refresh_placed_token_size_cache(self):
         refreshed: List[Dict[str, Union[str, int]]] = []
         for token in self._placed_tokens:
@@ -1778,7 +2348,7 @@ class EncounterSetupDialog(QDialog):
                     item = QListWidgetItem(icon, token_name)
                     item.setData(Qt.ItemDataRole.UserRole, path) 
                     item.setToolTip(path)
-                    item.setSizeHint(self._token_asset_list.iconSize() + QSize(20,20)) 
+                    item.setSizeHint(self._token_asset_list.gridSize() - QSize(6, 5))
                     self._token_asset_list.addItem(item)
 
     def populate_map_asset_list(self):
@@ -1797,7 +2367,7 @@ class EncounterSetupDialog(QDialog):
             item = QListWidgetItem(icon, os.path.basename(path))
             item.setData(Qt.ItemDataRole.UserRole, path)
             item.setToolTip(path)
-            item.setSizeHint(self._map_asset_list.iconSize() + QSize(20, 24))
+            item.setSizeHint(self._map_asset_list.gridSize() - QSize(6, 5))
             self._map_asset_list.addItem(item)
 
     @pyqtSlot(QListWidgetItem)
@@ -1806,28 +2376,8 @@ class EncounterSetupDialog(QDialog):
         if path and isinstance(path, str):
             self._set_map_path_on_ui(path)
 
-    def populate_music_asset_list(self):
-        self._music_asset_list.clear()
-        if not self.asset_bin or not hasattr(self.asset_bin, 'get_audio_asset_paths'):
-            return
-        for path in self.asset_bin.get_audio_asset_paths():
-            if not path or not os.path.exists(path):
-                continue
-            if os.path.splitext(path)[1].lower() not in AUDIO_EXTENSIONS:
-                continue
-            item = QListWidgetItem(os.path.basename(path))
-            item.setData(Qt.ItemDataRole.UserRole, path)
-            item.setToolTip(path)
-            self._music_asset_list.addItem(item)
-            if self._battle_music_path and os.path.normpath(path) == os.path.normpath(self._battle_music_path):
-                self._music_asset_list.setCurrentItem(item)
-
-    @pyqtSlot(QListWidgetItem)
-    def _set_music_from_asset_item(self, item: QListWidgetItem):
-        path = item.data(Qt.ItemDataRole.UserRole)
-        if path and isinstance(path, str):
-            self._battle_music_path = path
-            self._update_battle_music_label_ui()
+    def _activate_token_item(self, item):
+        self._preview_label.armTokenPlacement(item.data(Qt.ItemDataRole.UserRole))
 
     @pyqtSlot()
     def _browse_token_assets(self):
@@ -1890,57 +2440,112 @@ class EncounterSetupDialog(QDialog):
         if fileName: self._set_map_path_on_ui(fileName)
 
     def _set_map_path_on_ui(self, path: str, save_to_tier: bool = True):
-        self._map_path = path 
-        if path and os.path.exists(path):
-            base_name = os.path.basename(path); display_name = base_name if len(base_name) <= 40 else f"...{base_name[-37:]}"
-            self._map_path_label.setText(display_name); self._map_path_label.setToolTip(path)
-            pixmap = QPixmap(path)
-            if pixmap.isNull(): self._preview_label.setPixmap(QPixmap()); self._map_path_label.setText(f"Error loading: {display_name}"); QMessageBox.warning(self, "Image Load Error", f"Could not load image: {path}")
-            else: self._preview_label.setPixmap(pixmap)
+        if save_to_tier and path == self._map_path:
+            self._highlight_map_asset()
+            return
+        self._map_path = path
+        pixmap = QPixmap(path) if path and os.path.isfile(path) else QPixmap()
+        if pixmap.isNull() and path:
+            name = f"Unavailable: {os.path.basename(path)}"
         else:
-            self._map_path = ""; self._map_path_label.setText("No map selected."); self._map_path_label.setToolTip(""); self._preview_label.setPixmap(QPixmap())
+            name = os.path.basename(path) or "No map selected"
+        self._map_path_label.setText(name)
+        self._map_path_label.setToolTip(path)
+        self._preview_label.setPixmap(pixmap)
+        self._highlight_map_asset()
         if save_to_tier:
-            tier = self._get_active_tier_data()
-            tier["map_path"] = self._map_path
-            widgets = self._tier_row_widgets.get(str(tier.get("id")), {})
-            drop = widgets.get("drop")
-            if isinstance(drop, TierMapDropField):
-                drop.setMapPath(self._map_path)
+            self._get_active_tier_data()["map_path"] = path
+            drop = self._tier_row_widgets.get(self._active_tier_id)
+            if drop:
+                drop.setMapPath(path)
+            self._rebuild_stage_tabs()
+
+    def _highlight_map_asset(self):
+        active_path = os.path.normpath(self._map_path)
+        for index in range(self._map_asset_list.count()):
+            item = self._map_asset_list.item(index)
+            if os.path.normpath(item.data(Qt.ItemDataRole.UserRole)) == active_path:
+                self._map_asset_list.setCurrentItem(item)
+                return
+        self._map_asset_list.setCurrentRow(-1)
 
     @pyqtSlot()
     def _select_battle_music(self):
-        if not self.asset_bin or not hasattr(self.asset_bin, 'get_audio_asset_paths'): QMessageBox.warning(self, "Asset Error", "Cannot retrieve audio asset list from Asset Bin."); return
-        audio_paths = self.asset_bin.get_audio_asset_paths()
-        if not audio_paths: QMessageBox.information(self, "No Audio Assets", "No audio files found in the Asset Bin."); return
-        dialog = QDialog(self); dialog.setWindowTitle("Select Battle Music"); layout = QVBoxLayout(dialog)
-        list_widget = QListWidget(); list_widget.addItems([os.path.basename(p) for p in audio_paths]); list_widget.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
-        if self._battle_music_path and self._battle_music_path in audio_paths:
-            try: list_widget.setCurrentRow(audio_paths.index(self._battle_music_path))
-            except ValueError: pass 
-        layout.addWidget(list_widget); buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); layout.addWidget(buttons); dialog.setMinimumWidth(300)
-        if dialog.exec():
-            selected_items = list_widget.selectedItems()
-            if selected_items: self._battle_music_path = audio_paths[list_widget.row(selected_items[0])]
-            else: self._battle_music_path = None 
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Select Battle Music")
+        dialog.resize(450, 320)
+        layout = QVBoxLayout(dialog)
+        card = ParchmentCard(title="Imported Audio")
+        tracks = _ActivationList()
+        tracks.setAccessibleName("Imported audio tracks")
+        tracks.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        paths = self.asset_bin.get_audio_asset_paths() if hasattr(self.asset_bin, "get_audio_asset_paths") else []
+        for path in paths:
+            if not os.path.isfile(path) or os.path.splitext(path)[1].lower() not in AUDIO_EXTENSIONS:
+                continue
+            item = QListWidgetItem(os.path.basename(path))
+            item.setData(Qt.ItemDataRole.UserRole, path)
+            item.setToolTip(path)
+            tracks.addItem(item)
+            if path == self._battle_music_path:
+                tracks.setCurrentItem(item)
+        if not tracks.count():
+            card.content_layout.addWidget(QLabel("No imported audio assets."))
+        card.content_layout.addWidget(tracks)
+        layout.addWidget(card, 1)
+        selected_path = None
+
+        def select():
+            nonlocal selected_path
+            item = tracks.currentItem()
+            if item is not None:
+                selected_path = item.data(Qt.ItemDataRole.UserRole)
+                dialog.accept()
+
+        def browse():
+            nonlocal selected_path
+            file_filter = "Audio (" + " ".join(f"*{ext}" for ext in AUDIO_EXTENSIONS) + ")"
+            path, _ = QFileDialog.getOpenFileName(
+                dialog, "Browse Battle Music", os.path.dirname(self._battle_music_path or ""), file_filter,
+            )
+            if path:
+                selected_path = path
+                dialog.accept()
+
+        actions = QHBoxLayout()
+        actions.addWidget(_button("Browse…", browse, icon_name="folder-open"))
+        actions.addStretch()
+        actions.addWidget(_button("Cancel", dialog.reject))
+        use = _button("Select Track", select, variant="primary")
+        use.setEnabled(tracks.currentItem() is not None)
+        tracks.currentItemChanged.connect(lambda item, _previous: use.setEnabled(item is not None))
+        tracks.itemActivated.connect(lambda _item: select())
+        tracks.itemDoubleClicked.connect(lambda _item: select())
+        actions.addWidget(use)
+        layout.addLayout(actions)
+        apply_v13_theme(dialog)
+        if dialog.exec() and selected_path:
+            self._battle_music_path = selected_path
             self._update_battle_music_label_ui()
-            self.populate_music_asset_list()
+        dialog.deleteLater()
 
     @pyqtSlot()
     def _remove_battle_music(self):
-        self._battle_music_path = None; self._update_battle_music_label_ui(); self.populate_music_asset_list()
+        self._battle_music_path = None
+        self._update_battle_music_label_ui()
+        self._select_music_button.setFocus()
 
     def _update_battle_music_label_ui(self):
-        if self._battle_music_path and os.path.exists(self._battle_music_path):
-            base_name = os.path.basename(self._battle_music_path); max_len = 30; display_name = base_name if len(base_name) <= max_len else f"...{base_name[-(max_len-3):]}"
-            self._battle_music_label.setText(f"Music: {display_name}"); self._battle_music_label.setToolTip(self._battle_music_path)
-        else: self._battle_music_label.setText("Music: None"); self._battle_music_label.setToolTip("")
-        self._battle_music_volume_spinbox.setEnabled(bool(self._battle_music_path))
-        self._battle_music_loop_checkbox.setEnabled(bool(self._battle_music_path))
+        path = self._battle_music_path
+        self._battle_music_label.setText(os.path.basename(path) if path else "No track selected")
+        self._battle_music_label.setToolTip(path or "")
+        for control in (self._remove_music_button, self._battle_music_volume_slider, self._battle_music_loop_checkbox):
+            control.setEnabled(bool(path))
 
-    @pyqtSlot()
-    def _update_battle_music_volume_from_ui(self):
-        self._battle_music_volume = max(0.0, min(1.0, self._battle_music_volume_spinbox.value() / 100.0))
+    @pyqtSlot(int)
+    def _update_battle_music_volume_from_ui(self, percent):
+        self._battle_music_volume = percent / 100
+        self._volume_label.setText(f"{percent}%")
 
     @pyqtSlot()
     def _update_battle_music_loop_from_ui(self):
@@ -1958,31 +2563,32 @@ class EncounterSetupDialog(QDialog):
             color = QColor(DEFAULT_FOG_COLOR)
             self._fog_color = color.name()
         self._fog_color_button.setText(color.name().upper())
-        self._fog_color_button.setStyleSheet(
-            f"QPushButton {{ background-color: {color.name()}; color: #111111; border: 1px solid #707070; }}"
-        )
+        self._fog_color_button.setAccessibleName(f"Choose Fog Color, {color.name().upper()}")
+        swatch = QPixmap(self._fog_color_swatch.size() * self.devicePixelRatioF())
+        swatch.setDevicePixelRatio(self.devicePixelRatioF())
+        swatch.fill(color)
+        painter = QPainter(swatch)
+        painter.setPen(QColor(theme_tokens.BRASS_BRIGHT))
+        painter.drawRect(0, 0, self._fog_color_swatch.width() - 1, self._fog_color_swatch.height() - 1)
+        painter.end()
+        self._fog_color_swatch.setPixmap(swatch)
 
     def _update_fog_tool_from_ui(self):
-        if self._updating_grid_tool_ui:
-            return
-        if self._add_fog_checkbox.isChecked() and self._add_difficult_terrain_checkbox.isChecked():
-            self._updating_grid_tool_ui = True
-            self._add_difficult_terrain_checkbox.setChecked(False)
-            self._updating_grid_tool_ui = False
+        fog_enabled = self._add_fog_checkbox.isChecked()
+        if fog_enabled and self._add_difficult_terrain_checkbox.isChecked():
+            with QSignalBlocker(self._add_difficult_terrain_checkbox):
+                self._add_difficult_terrain_checkbox.setChecked(False)
             self._preview_label.setDifficultTerrainToolEnabled(False)
-        mode = self._fog_mode_combo.currentData()
-        self._fog_mode = BattleMapWidget.normalize_fog_mode(mode) if BattleMapWidget is not None else str(mode or DEFAULT_FOG_MODE)
-        self._preview_label.setFogToolSettings(self._add_fog_checkbox.isChecked(), self._fog_mode, self._fog_color)
+        self._fog_mode = self._fog_mode_combo.currentData()
+        self._preview_label.setFogToolSettings(fog_enabled, self._fog_mode, self._fog_color)
 
     def _update_difficult_terrain_tool_from_ui(self):
-        if self._updating_grid_tool_ui:
-            return
-        if self._add_difficult_terrain_checkbox.isChecked() and self._add_fog_checkbox.isChecked():
-            self._updating_grid_tool_ui = True
-            self._add_fog_checkbox.setChecked(False)
-            self._updating_grid_tool_ui = False
+        enabled = self._add_difficult_terrain_checkbox.isChecked()
+        if enabled and self._add_fog_checkbox.isChecked():
+            with QSignalBlocker(self._add_fog_checkbox):
+                self._add_fog_checkbox.setChecked(False)
             self._preview_label.setFogToolSettings(False, self._fog_mode, self._fog_color)
-        self._preview_label.setDifficultTerrainToolEnabled(self._add_difficult_terrain_checkbox.isChecked())
+        self._preview_label.setDifficultTerrainToolEnabled(enabled)
 
     @pyqtSlot()
     def _choose_fog_color(self):
@@ -1996,45 +2602,9 @@ class EncounterSetupDialog(QDialog):
         self._refresh_fog_color_button()
         self._update_fog_tool_from_ui()
 
-    def _set_initial_settings_on_ui(self, settings: Dict):
-        self._load_active_tier_to_preview()
-        self._battle_music_path = settings.get("battle_music_path"); self._update_battle_music_label_ui()
-        try:
-            self._battle_music_volume = max(0.0, min(1.0, float(settings.get("battle_music_volume", 1.0))))
-        except (TypeError, ValueError):
-            self._battle_music_volume = 1.0
-        self._battle_music_volume_spinbox.blockSignals(True); self._battle_music_volume_spinbox.setValue(int(round(self._battle_music_volume * 100.0))); self._battle_music_volume_spinbox.blockSignals(False)
-        self._battle_music_loop_checkbox.blockSignals(True); self._battle_music_loop_checkbox.setChecked(bool(settings.get("battle_music_loop", True))); self._battle_music_loop_checkbox.blockSignals(False)
-        self._show_grid_checkbox.blockSignals(True); self._show_grid_checkbox.setChecked(bool(self._show_grid)); self._show_grid_checkbox.blockSignals(False)
-        self._grid_size_spinbox.blockSignals(True); self._grid_size_spinbox.setValue(int(self._grid_size)); self._grid_size_spinbox.blockSignals(False)
-        self._grid_offset_x_spinbox.blockSignals(True); self._grid_offset_x_spinbox.setValue(int(self._grid_offset_x)); self._grid_offset_x_spinbox.blockSignals(False)
-        self._grid_offset_y_spinbox.blockSignals(True); self._grid_offset_y_spinbox.setValue(int(self._grid_offset_y)); self._grid_offset_y_spinbox.blockSignals(False)
-        self._add_fog_checkbox.blockSignals(True); self._add_fog_checkbox.setChecked(False); self._add_fog_checkbox.blockSignals(False)
-        self._add_difficult_terrain_checkbox.blockSignals(True); self._add_difficult_terrain_checkbox.setChecked(False); self._add_difficult_terrain_checkbox.blockSignals(False)
-        self._fog_mode_combo.blockSignals(True)
-        self._fog_mode_combo.setCurrentIndex(max(0, self._fog_mode_combo.findData(DEFAULT_FOG_MODE)))
-        self._fog_mode_combo.blockSignals(False)
-        self._fog_color = DEFAULT_FOG_COLOR
-        self._refresh_fog_color_button()
-        self._update_grid_settings_from_ui() 
-        self._preview_label.updateFogSquares(self._fog_squares)
-        self._preview_label.updateDifficultTerrainSquares(self._difficult_terrain_squares)
-        self._update_fog_tool_from_ui()
-        self._update_difficult_terrain_tool_from_ui()
-        self._update_battle_music_volume_from_ui()
-        self._update_battle_music_loop_from_ui()
-        self._refresh_placed_token_size_cache()
-        self._preview_label.updatePlacedTokens(self._placed_tokens)
-
     def get_settings(self) -> Dict:
         self._save_current_preview_to_active_tier()
-        self._update_grid_settings_from_ui() 
-        self._update_battle_music_volume_from_ui()
-        self._update_battle_music_loop_from_ui()
-        self._fog_squares = self._preview_label.getFogSquares()
-        self._difficult_terrain_squares = self._preview_label.getDifficultTerrainSquares()
-        active_tier = self._get_active_tier_data()
-        primary_tier = self._map_tiers[0] if self._map_tiers else active_tier
+        primary_tier = self._map_tiers[0]
         return {
             "map_path": primary_tier.get("map_path", self._map_path),
             "battle_music_path": self._battle_music_path,
@@ -2052,11 +2622,13 @@ class EncounterSetupDialog(QDialog):
                 {
                     "id": str(tier.get("id") or f"tier_{index + 1}"),
                     "name": str(tier.get("name") or f"Stage {index + 1}"),
+                    **({"custom_name": True} if tier["id"] in self._custom_stage_name_ids else {}),
                     "map_path": str(tier.get("map_path", "")),
                     "show_grid": bool(tier.get("show_grid", True)),
                     "grid_size": int(tier.get("grid_size", 50)),
                     "grid_offset_x": int(tier.get("grid_offset_x", 0)),
                     "grid_offset_y": int(tier.get("grid_offset_y", 0)),
+                    **self._stage_brush_settings(tier),
                     "tokens": [dict(token) for token in tier.get("tokens", [])],
                     "fog_squares": list(tier.get("fog_squares", [])),
                     "difficult_terrain_squares": list(tier.get("difficult_terrain_squares", [])),
@@ -2067,44 +2639,39 @@ class EncounterSetupDialog(QDialog):
 
     @pyqtSlot(QPoint)
     def _show_token_list_context_menu(self, pos: QPoint):
-        item = self._token_asset_list.itemAt(pos)
-        if item:
-            token_path = item.data(Qt.ItemDataRole.UserRole) 
-            if token_path and isinstance(token_path, str):
-                menu = QMenu(self); edit_action = QAction("Edit Profile...", self)
-                edit_action.triggered.connect(partial(self._edit_token_profile, token_path)); menu.addAction(edit_action); menu.exec(self._token_asset_list.mapToGlobal(pos))
+        source = self._token_asset_list
+        item = source.itemAt(pos)
+        if item is not None:
+            menu = StyledMenu(parent=self)
+            menu.addAction("Edit Profile…", partial(self._edit_token_profile, item.data(Qt.ItemDataRole.UserRole)))
+            menu.exec(source.viewport().mapToGlobal(pos))
+            menu.deleteLater()
 
     def _edit_token_profile(self, token_path: str):
-        if TokenProfileEditorDialog is None: QMessageBox.critical(self, "Error", "Token Profile Editor component is not available."); return
-        if not token_path: QMessageBox.warning(self, "Profile Error", "Cannot edit profile: Token path is missing."); return
+        if TokenProfileEditorDialog is None:
+            self._show_profile_error("Token Profile Editor is unavailable.")
+            return
+        if not token_path:
+            return
         try:
             editor = TokenProfileEditorDialog(self.token_profiles, token_path, parent=self)
-            if editor.exec():
-                self.populate_token_list(self._available_token_paths)
-                self._refresh_placed_token_size_cache()
-                self._preview_label.updatePlacedTokens(self._placed_tokens)
-        except Exception as e: print(f"Error opening TokenProfileEditorDialog: {e}"); traceback.print_exc(); QMessageBox.critical(self, "Editor Error", f"An error occurred while trying to open the profile editor:\n{e}")
+            try:
+                accepted = bool(editor.exec())
+                hp_reset = bool(getattr(editor, "persistent_hp_reset_applied", False))
+            finally:
+                editor.deleteLater()
+            if accepted or hp_reset:
+                self.tokenProfileModified.emit()
+                if accepted:
+                    self.populate_token_list(self._available_token_paths)
+                    self._refresh_placed_token_size_cache()
+                    self._preview_label.updatePlacedTokens(self._placed_tokens)
+        except Exception as error:
+            traceback.print_exc()
+            self._show_profile_error(f"Could not open Token Profile Editor:\n{error}")
 
-# --- Standalone Test ---
-if __name__ == '__main__':
-    # (Standalone test code remains the same as the previous full version)
-    app = QApplication(sys.argv)
-    current_script_dir = os.path.dirname(os.path.abspath(__file__)); test_asset_dir = os.path.join(current_script_dir, "test_encounter_assets"); os.makedirs(test_asset_dir, exist_ok=True)
-    dummy_token_paths = []
-    for i in range(3):
-        path = os.path.join(test_asset_dir, f"dummy_token_{i}_(token).png")
-        if not os.path.exists(path):
-            try: from PIL import Image; img = Image.new('RGBA', (PREVIEW_TOKEN_DISPLAY_SIZE.width(), PREVIEW_TOKEN_DISPLAY_SIZE.height()), (255,0,0,0)); img.save(path, "PNG")
-            except ImportError: open(path, 'a').close(); print(f"Pillow not found, created empty file for {path}.")
-        dummy_token_paths.append(path)
-    dummy_audio_paths = [];
-    for i in range(2): audio_path = os.path.join(test_asset_dir, f"dummy_battle_music_{i}.ogg"); (not os.path.exists(audio_path)) and open(audio_path, 'a').close(); dummy_audio_paths.append(audio_path)
-    class MockAssetBin(QWidget): get_audio_asset_paths = lambda self: dummy_audio_paths; get_token_asset_paths = lambda self: dummy_token_paths
-    mock_asset_bin_instance = MockAssetBin(); test_profiles_data: Dict[str, Dict] = {}
-    if dummy_token_paths: test_profiles_data[dummy_token_paths[0]] = {'max_hp': 20, 'current_hp': 15, 'ac':10, 'speed':30}
-    initial_dialog_settings = {"map_path": "", "battle_music_path": dummy_audio_paths[0] if dummy_audio_paths else None, "show_grid": True, "grid_size": 60, "grid_offset_x": 10, "grid_offset_y": -5, "tokens": [{"path": dummy_token_paths[0], "grid_x": 2, "grid_y": 3} if dummy_token_paths else {}, {"path": dummy_token_paths[1], "grid_x": 5, "grid_y": 1} if len(dummy_token_paths) > 1 else {}]}
-    initial_dialog_settings["tokens"] = [t for t in initial_dialog_settings["tokens"] if t]
-    dialog = EncounterSetupDialog(available_token_paths=mock_asset_bin_instance.get_token_asset_paths(), asset_bin_ref=mock_asset_bin_instance, token_profiles_ref=test_profiles_data, initial_settings=initial_dialog_settings, parent=None )
-    if dialog.exec(): print("Dialog Accepted. Settings retrieved:", json.dumps(dialog.get_settings(), indent=2))
-    else: print("Dialog Cancelled.")
-    sys.exit()
+    def _show_profile_error(self, message):
+        build_themed_message_box(
+            self, "Profile Editor", message, icon=QMessageBox.Icon.Critical,
+            buttons=QMessageBox.StandardButton.Ok,
+        ).exec()

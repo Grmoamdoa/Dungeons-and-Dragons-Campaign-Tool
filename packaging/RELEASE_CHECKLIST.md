@@ -5,7 +5,7 @@ Use this checklist for each public packaged release.
 ## 1. Prepare the Release
 
 - Confirm the GitHub repository (`Grmoamdoa/Dungeons-and-Dragons-Campaign-Tool`) is public and up to date.
-- Update the root `VERSION` file to the new release version (for example `1.2.5`) and commit.
+- Update the root `VERSION` file to the new release version (for example `1.3.0`) and commit.
 - Review open issues that would block packaging or installation.
 - Verify `README.md` installation steps still match the packaged release.
 
@@ -75,9 +75,7 @@ Record the SHA256 values in the release notes.
 - Download each artifact from GitHub once and confirm the uploaded files match local checksums.
 - Verify an installed older version sees the update via **Help → Check for Updates...**.
 
-## 1.2.5 Release Status
+## 1.3.0 Release Status
 
-- Done: includes `1.2.4` granular Full Manual / per-feature manual combat controls plus one-click in-app self-updater and automated GitHub Actions release pipeline.
-- Done: repository ignores local build output, virtual environments, macOS metadata, and local `.dcp` campaign saves.
-- Done: public-facing source files and release docs were scrubbed of personal names and machine-specific paths.
-- Next: tag `v1.2.5` to build and publish macOS `.dmg`/`.zip`, Windows `-Setup.exe`, `latest.json`, and `SHA256SUMS.txt` via GitHub Actions.
+- Verified the [release candidate](https://github.com/Grmoamdoa/Dungeons-and-Dragons-Campaign-Tool/actions/runs/50432917783) on macOS Apple Silicon and Windows x64. All 199 tests passed on both platforms and Linux.
+- After publication, check all five assets and confirm older installations see the update.

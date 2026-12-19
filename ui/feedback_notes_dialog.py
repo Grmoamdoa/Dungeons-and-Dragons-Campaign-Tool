@@ -7,25 +7,27 @@ import os
 import platform
 import sys
 
-from PyQt6.QtCore import pyqtSlot
+from PyQt6.QtCore import Qt, pyqtSlot
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
-    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
+    QScrollArea,
+    QSplitter,
     QTextEdit,
     QVBoxLayout,
+    QWidget,
 )
 
 from core.version import APP_VERSION
+from .theme import EnamelButton, LeatherFrame, ParchmentCard, apply_v13_theme, build_themed_message_box
+from .theme.tokens import CONTROL_GAP, mono_font
 from .window_geometry import install_dialog_geometry_persistence
 
 
@@ -42,16 +44,39 @@ class FeedbackNotesDialog(QDialog):
         self._update_report_preview()
 
     def _build_ui(self):
-        layout = QVBoxLayout(self)
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        shell = LeatherFrame(self)
+        outer_layout.addWidget(shell)
+        layout = QVBoxLayout(shell)
+        layout.setSpacing(CONTROL_GAP)
 
         intro = QLabel(
             "Use this form to capture issues, bugs, and errors.\n"
             "You can copy or save the generated report and send it to the maintainer."
         )
+        intro.setWordWrap(True)
         layout.addWidget(intro)
 
-        form_group = QGroupBox("Issue Details")
-        form_layout = QFormLayout(form_group)
+        splitter = QSplitter(Qt.Orientation.Horizontal, shell)
+        splitter.setChildrenCollapsible(False)
+        layout.addWidget(splitter, 1)
+        form_card = ParchmentCard("Issue Details")
+        splitter.addWidget(form_card)
+        form_scroll = QScrollArea(form_card)
+        form_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        form_scroll.setWidgetResizable(True)
+        form_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        form_card.content_layout.addWidget(form_scroll)
+        form = QWidget()
+        form_scroll.setWidget(form)
+        form.setAutoFillBackground(False)
+        form_scroll.viewport().setAutoFillBackground(False)
+        form_layout = QFormLayout(form)
+        form_layout.setContentsMargins(0, 0, CONTROL_GAP, 0)
+        form_layout.setSpacing(CONTROL_GAP)
+        form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
         self.issue_type_combo = QComboBox()
         self.issue_type_combo.addItems(
@@ -75,6 +100,7 @@ class FeedbackNotesDialog(QDialog):
         form_layout.addRow("Workflow/Area:", self.workflow_edit)
 
         self.steps_edit = QTextEdit()
+        self.steps_edit.setTabChangesFocus(True)
         self.steps_edit.setPlaceholderText(
             "Steps to reproduce:\n1.\n2.\n3."
         )
@@ -82,16 +108,19 @@ class FeedbackNotesDialog(QDialog):
         form_layout.addRow("Repro Steps:", self.steps_edit)
 
         self.expected_edit = QTextEdit()
+        self.expected_edit.setTabChangesFocus(True)
         self.expected_edit.setPlaceholderText("What did you expect to happen?")
         self.expected_edit.setMinimumHeight(70)
         form_layout.addRow("Expected:", self.expected_edit)
 
         self.actual_edit = QTextEdit()
+        self.actual_edit.setTabChangesFocus(True)
         self.actual_edit.setPlaceholderText("What actually happened?")
         self.actual_edit.setMinimumHeight(70)
         form_layout.addRow("Actual:", self.actual_edit)
 
         self.error_text_edit = QTextEdit()
+        self.error_text_edit.setTabChangesFocus(True)
         self.error_text_edit.setPlaceholderText(
             "Paste error text, traceback, or logs if available."
         )
@@ -102,27 +131,29 @@ class FeedbackNotesDialog(QDialog):
         self.reported_by_edit.setPlaceholderText("Optional name/session identifier")
         form_layout.addRow("Reported By:", self.reported_by_edit)
 
-        layout.addWidget(form_group)
-
-        preview_group = QGroupBox("Generated Feedback Report")
-        preview_layout = QVBoxLayout(preview_group)
+        preview_card = ParchmentCard("Generated Report Preview")
+        splitter.addWidget(preview_card)
+        splitter.setSizes([360, 500])
         self.preview_edit = QTextEdit()
         self.preview_edit.setReadOnly(True)
-        preview_layout.addWidget(self.preview_edit)
-        layout.addWidget(preview_group, 1)
+        self.preview_edit.setProperty("themeReadingPane", True)
+        self.preview_edit.setAccessibleName("Generated Report Preview")
+        self.preview_edit.setFont(mono_font())
+        self._last_report_text = ""
+        preview_card.content_layout.addWidget(self.preview_edit)
 
         actions_layout = QHBoxLayout()
-        self.copy_button = QPushButton("Copy Report")
-        self.save_button = QPushButton("Save Report...")
+        actions_layout.setSpacing(CONTROL_GAP)
+        self.copy_button = EnamelButton("Copy Report", variant="accent", icon_name="notes-scroll")
+        self.save_button = EnamelButton("Save Report…", variant="secondary", icon_name="folder-open")
+        close_button = EnamelButton("Close", variant="secondary", icon_name="close")
+        close_button.clicked.connect(self.reject)
         actions_layout.addWidget(self.copy_button)
         actions_layout.addWidget(self.save_button)
         actions_layout.addStretch(1)
+        actions_layout.addWidget(close_button)
         layout.addLayout(actions_layout)
-
-        close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        close_buttons.rejected.connect(self.reject)
-        close_buttons.accepted.connect(self.accept)
-        layout.addWidget(close_buttons)
+        apply_v13_theme(self, "mixed")
 
     def _connect_signals(self):
         self.issue_type_combo.currentTextChanged.connect(self._update_report_preview)
@@ -187,15 +218,18 @@ class FeedbackNotesDialog(QDialog):
 
     @pyqtSlot()
     def _update_report_preview(self):
-        self.preview_edit.setPlainText(self._build_report_text())
+        self._last_report_text = self._build_report_text()
+        self.preview_edit.setPlainText(self._last_report_text)
 
     @pyqtSlot()
     def _copy_report_to_clipboard(self):
-        QApplication.clipboard().setText(self._build_report_text())
-        QMessageBox.information(self, "Copied", "Feedback report copied to clipboard.")
+        report_text = self._last_report_text or self.preview_edit.toPlainText()
+        QApplication.clipboard().setText(report_text)
+        self._show_report_message("Copied", "Feedback report copied to clipboard.")
 
     @pyqtSlot()
     def _save_report_to_file(self):
+        report_text = self._last_report_text or self.preview_edit.toPlainText()
         default_name = f"feedback_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
         start_dir = os.path.expanduser("~")
         file_path, _ = QFileDialog.getSaveFileName(
@@ -208,11 +242,18 @@ class FeedbackNotesDialog(QDialog):
             return
         try:
             with open(file_path, "w", encoding="utf-8") as handle:
-                handle.write(self._build_report_text())
-            QMessageBox.information(self, "Saved", f"Feedback report saved to:\n{file_path}")
+                handle.write(report_text)
+            self._show_report_message("Saved", f"Feedback report saved to:\n{file_path}")
         except OSError as exc:
-            QMessageBox.critical(
-                self,
+            self._show_report_message(
                 "Save Error",
                 f"Could not save feedback report.\nError: {exc}",
+                QMessageBox.Icon.Critical,
             )
+
+    def _show_report_message(self, title, text, icon=QMessageBox.Icon.Information):
+        message = build_themed_message_box(
+            self, title, text, icon=icon, buttons=QMessageBox.StandardButton.Ok
+        )
+        message.exec()
+        message.deleteLater()
