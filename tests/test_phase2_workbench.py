@@ -847,3 +847,32 @@ class CampaignWorkbenchTests(unittest.TestCase):
         self.assertEqual(Path(self.assets.get_token_asset_paths()[0]).name, "Scout (token).png")
         self.assertFalse(self.window.project_modified)
         self.assertEqual(json.loads(seed.read_text())["timeline"][0]["duration"], 5.5)
+
+    def test_reduced_decoration_menu_action_persists_and_hides_inspector_art(self):
+        from ui.main_window import REDUCED_DECORATION_SETTINGS_KEY
+        from ui.theme import set_reduced_decoration
+        from ui.theme.textures import reduced_decoration
+
+        self.addCleanup(set_reduced_decoration, False)
+        clip = self.timeline.add_clip_from_data(
+            {"track": "Image", "path": self.image, "start_time": 1.0, "duration": 4.0}
+        )
+        self.timeline.handle_clip_label_selected(clip["widget"])
+        self.assertFalse(self.window.reduced_decoration_action.isChecked())
+        self.assertTrue(self.window.inspector_art.isVisible())
+
+        self.window.reduced_decoration_action.setChecked(True)
+        self.assertTrue(reduced_decoration(self.window))
+        self.assertTrue(self.settings.value(REDUCED_DECORATION_SETTINGS_KEY, False, type=bool))
+        self.assertFalse(self.window.inspector_art.isVisible())
+
+        # Reopening MainWindow restores the persisted Reduced Decoration preference.
+        set_reduced_decoration(False)
+        reopened = MainWindow()
+        self.addCleanup(reopened.close)
+        self.assertTrue(reopened.reduced_decoration_action.isChecked())
+        self.assertTrue(reduced_decoration(reopened))
+
+        reopened.reduced_decoration_action.setChecked(False)
+        self.assertFalse(reduced_decoration(reopened))
+        self.assertFalse(self.settings.value(REDUCED_DECORATION_SETTINGS_KEY, True, type=bool))

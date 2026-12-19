@@ -289,7 +289,7 @@ class Phase2SupportDialogTests(unittest.TestCase):
                 self.assertEqual(browser.toPlainText(), expected)
                 for label, heading in (
                     ("Quick Start", "2) Quick Start Workflow"),
-                    ("Live Combat", "9) DM Live Control Panel (Presentation-Time Runtime Controls)"),
+                    ("Live Combat", "9) DM Session Controls (Presentation-Time Runtime Controls)"),
                     ("Shortcuts", "8) Hotkey Settings"),
                     ("Troubleshooting", "14) Common Troubleshooting"),
                 ):

@@ -40,13 +40,14 @@ You build clips in the timeline, trigger encounters from battle markers, then re
 - Right-click selected assets (or press `Delete` while focused in an asset list) to remove them from the current project asset bin. Existing timeline/encounter references are not rewritten automatically.
 
 ## 5) Timeline Editing and Playback
-- Click timeline/ruler to set playhead time.
-- Single-click any clip (Image, Audio, or Battle) to select it.
+- Click the timeline or ruler to set playhead time; drag or scroll over the ruler to zoom.
+- Single-click any clip (Image, Audio, or Battle) to select it and inspect it in the right-hand Clip Inspector.
+- Image clips display panoramic artwork previews, and Audio clips render cached waveforms directly inside the clip bar.
 - Drag image/audio clips to move; drag right edge to resize duration.
 - Battle clips are fixed-width markers (not normal duration clips).
 - Start/Duration text fields accept `M:SS.hh` style parsing.
 - `Next Scene` jumps to the next clip start when playback is paused.
-- `Delete Selected Clip` removes the currently selected clip (button appears after `Next Scene`; Backspace shortcut also works while editing).
+- `Delete Clip` removes the currently selected clip (Backspace shortcut also works while editing).
 - Playback auto-stops and resets when timeline end is reached.
 
 ## 6) Encounter Clips and Setup Dialog
@@ -70,14 +71,15 @@ You build clips in the timeline, trigger encounters from battle markers, then re
 - Initiative is set during encounters from DM tools, not from token profiles.
 
 ## 7) Presentation Session (Operator + Player Separation)
-- Start from `View -> Start Presentation Session`.
-- Player View opens fullscreen as output-only display.
+- Start from `Start Presentation` in the top banner or `View -> Start Presentation Session`.
+- Player View opens fullscreen as an output-only display, strictly isolated from DM overlays and controls.
 - Screen preference: secondary monitor if present, otherwise primary.
-- Timeline/asset editing controls are intentionally disabled during presentation mode; token profile tools remain available for live encounter management.
+- Timeline/asset editing controls are intentionally disabled during presentation mode; token profile tools and DM Session Controls remain available for live management.
 - Transport controls remain active.
 - During encounters, player output mirrors battle snapshots.
-- Player battle view includes the active-turn arrow and movement range/path indicators during movement selection.
+- Player battle view includes the active-turn indicator and movement range/path indicators during movement selection.
 - After encounter end, player output returns to presentation content.
+- Use `View -> Reduced Decoration` at any time if you prefer simpler flat surfaces without textures or animations (saved per device; Player View is unaffected).
 
 ## 8) Hotkey Settings
 - Open `Edit -> Hotkey Settings...` to assign optional hotkeys for top-level menu commands.
@@ -87,45 +89,34 @@ You build clips in the timeline, trigger encounters from battle markers, then re
 - Duplicate hotkeys and shortcuts reserved by built-in app actions are blocked.
 - Configured hotkeys work while the app is focused, including during active encounters and while DM tool windows are open.
 
-## 9) DM Live Control Panel (Presentation-Time Runtime Controls)
-- Open from `View -> Open DM Control Panel` or `DM Panel` in presentation controls.
+## 9) DM Session Controls (Presentation-Time Runtime Controls)
+- Open from `View -> Open DM Control Panel` or `DM Panel` in the Clip Inspector / Live Battle strip.
 - This panel applies non-destructive runtime overrides unless you explicitly apply/overwrite them.
-- Session Controls:
-  - `Play/Pause` controls timeline playback while in presentation view.
+- Top Banner:
+  - `Play / Pause` controls timeline playback while in presentation view.
   - `End Encounter` is enabled only while an encounter is active.
-- Encounter Token Controls:
-  - During active encounters, this section lists encounter tokens with HP, initiative, and status.
-  - `Manage Initiative...` opens Initiative Manager for quick initiative entry and turn-order updates. It is also available from `View -> Manage Initiative...`.
-  - In Initiative Manager, use `Set Teams...` to create `0-8` team buckets and drag tokens between buckets.
-  - Team assignments affect combat hostility checks (same-team tokens do not trigger opportunity attacks against each other).
-  - `Full Manual` enables every manual combat control at once. You can assign it a hotkey in `Edit -> Hotkey Settings...` for live encounter toggling.
-  - `Manual Controls...` lets you independently handle initiative requirements, turn enforcement, movement rules, action restrictions, and combat automations. These choices update immediately and are saved with the encounter.
-  - `Apply` validates initiative values and applies initiative/team changes together.
-  - `Refresh` reloads the current encounter state into the Initiative Manager.
-  - Initiative Manager can also `Generate New Token...` during an active encounter, choose how many to create, place each token on the map, then use `Set Generated Token Values` for each token (in placement order) to name them, set combat values (including token size / footprint), choose token art from the asset bin, and set visual fit / status values.
-  - `Edit Profile...` opens the `Token Profile Management` dialog first, so you can pick which token profile to edit.
-  - From Token Profile Management, click `Edit Profile...` to open the profile editor.
-  - Profile edits now sync to matching placed tokens on the battle map immediately after saving (including footprint size / visual-fit changes).
-  - `Set Hidden` / `Set Visible` changes player-view visibility for the selected encounter tokens; the button color indicates visible, hidden, or mixed selections.
-- Mini timeline features:
-  - Hover shows a thin vertical guide and exact cursor time readout.
-  - Clip blocks display clip names (elided if narrow).
-  - `Move Clips` mode lets you drag clips to adjust runtime start positions.
-  - `Draw Skip Range` mode lets you click-drag to draft a skip interval.
-- Skip ranges:
-  - Drawn ranges populate start/end inputs; click `Add Range` to commit.
-  - `Add From Playhead (+5s)` creates a 5-second skip range starting at the current playhead.
-  - `Remove Selected Range` deletes the selected session skip range.
-  - Inputs prefer numeric seconds and also accept `M:SS.hh` format.
-  - Ranges are session-only and do not persist to authored timeline by default.
-- Clip controls:
-  - Hide/unhide clip (non-destructive runtime skip).
-  - Move and place controls for quick sequence adjustments.
-  - Start/duration edits for image/audio clips.
-  - Volume override for audio clips and battle clips with music.
-  - For battle clips with music, `Replay battle music when finished` can be toggled for the session and applied back to the campaign.
-- Use `Apply Clip Changes to Campaign` to write clip-level overrides into authored timeline.
-- Use `Reset Session Overrides` to clear runtime clip and skip-range overrides.
+- Mini Timeline & Skip Ranges:
+  - Hover shows a vertical guide and exact cursor time readout; the top-left displays the live Playhead time.
+  - `Select / Move` mode lets you drag clips directly to adjust runtime start positions.
+  - `Draw Skip` mode lets you click-drag across the timeline to draft a skip interval (shows the active skip count).
+  - Drawn ranges populate the `Start` / `End` fields; click `Add Range` to commit, `Skip 5 s` to skip five seconds from the playhead, or `Remove` to delete the selected skip range.
+  - Skip ranges are temporary for the current session and do not persist to the authored timeline.
+- Selected Clip (Walnut Card):
+  - `Hide Clip` / `Show Clip` toggles a non-destructive runtime skip; `Revert Clip` discards overrides for only the selected clip.
+  - Use `−1 s`, `+1 s`, `← Before Prev`, `After Next →`, or exact `Start Time` / `Duration` fields to reposition or resize clips.
+  - Turn the rotary volume dial (or scroll / click to mute) to override volume for audio clips and battle music, and toggle `Replay when finished` for battle music.
+- Movement Count Rule:
+  - Choose `5e Simple Diagonals`, `Orthogonal`, or `DMG Alternating` (saved per device).
+- Full Manual & Fog / Terrain:
+  - Flip the `Full Manual` lever ON to override all five combat rule groups immediately, or toggle individual rule checkboxes when OFF.
+  - Toggle `Add Fog` or `Difficult Terrain`, pick the fog mode (`Hide Token` or `All`), and pick the fog tint color.
+- Encounter Tokens Ledger:
+  - Lists encounter tokens with Location, HP, and Init. Select one or more tokens to use `Set Hidden` / `Set Visible`, `Set Reserve` / `Set Active`, `Move to Stage...`, or `Edit Profile...`.
+  - `Manage Initiative...` opens Initiative Manager for quick initiative entry, turn-order updates, `Set Teams...` (`0-8` team buckets), and `Generate New Token...` placement.
+  - Profile edits sync to matching placed tokens on the battle map immediately after saving (including footprint size and visual-fit changes).
+- Footer Actions:
+  - `Apply Clip Changes to Campaign` writes clip-level overrides back into the authored timeline.
+  - `Reset Session Overrides` clears all runtime clip and skip-range overrides.
 
 ## 10) Battle Map Controls
 - Left-click token: select token.
@@ -137,17 +128,16 @@ You build clips in the timeline, trigger encounters from battle markers, then re
 - Left-drag background or middle-drag: pan map.
 - Mouse wheel: zoom centered at cursor.
   - When the cursor is over the battle log panel, the wheel scrolls the log instead of zooming the map.
-- Player-view battle camera can be toggled from `View -> Player Battle: Follow DM Camera`.
-  - On: the player view follows DM pan/zoom, but clamps to the map and falls back to the normal full-map render if the DM zooms out beyond what the player view can show cleanly.
-  - Off: the player view stays on the normal full-map battle render.
-- Player-view battle zoom can be toggled from `View -> Player Battle: Follow DM Zoom`.
-  - On: when full DM camera follow is off, the player view uses the DM zoom level while staying centered on the map.
-- Player-view battle rendering mode can be toggled from `View -> Player Battle: Preserve Aspect Ratio`.
-  - On (default): preserves map aspect ratio (no stretching, may letterbox).
-  - Off: fills the player screen.
-- Battle log panel (bottom-left overlay):
-  - Scrollable with mouse wheel and scrollbar to review previous combat entries.
-  - Resizable during battle from the panel's resize handle (size resets between sessions/encounters).
+- Map toolbar (above the battle map, DM-only):
+  - Toggle `Grid`, `Coords`, `Add Fog`, and `Difficult Terrain`, click `Fit View`, switch fog mode (`Hide Token` / `Hide All`), and pick the fog tint color.
+- Player View mirror & linkage (below the battle map):
+  - Shows a live miniature of the audience-safe Player View alongside quick toggles for `Follow Stage`, `Follow Camera`, `Follow Zoom`, and `Preserve Aspect` (also available in the `View` menu).
+- Initiative Order & Battle Log sidebar (right-hand parchment ledger):
+  - Displays combatants with portraits, HP gauges, initiative, and an emerald highlight on the active turn.
+  - Drag the brass divider between `Initiative Order` and `Battle Log` to resize, or click `Expand` / `Restore` on either section.
+  - Scrolling back through the Battle Log reveals a `Latest` button to jump back to live events.
+- Floating token actions palette:
+  - Deliberately clicking a token on the map or in the Initiative Order opens a compact quick-action palette (`Set Hidden`, `Set Reserve`, `Move Stage…`, `Edit Profile…`); press `Esc` or drag/pan the map to dismiss it.
 - Right-click token opens action and management menu:
   - `Actions` submenu:
     - `Single Target Attack...`
@@ -173,7 +163,7 @@ You build clips in the timeline, trigger encounters from battle markers, then re
 - Off-turn `Single Target Attack...` can be used manually as a reaction when the token still has a reaction available this round (the tool does not detect triggers; DM/player adjudicates when the trigger happens).
 - Opportunity attack prompts may appear during movement when a hostile token can react; taking one consumes that token's reaction for the round.
 - Hidden player-view tokens stay visible to the DM as translucent tokens with a `HID` badge, and their movement previews are not shown on the player view.
-- Grid-coordinate labels can be toggled from the battle-map background context menu. Selected token coordinates also appear in the DM Live Control Panel for private sharing.
+- Grid-coordinate labels can be toggled from the `Coords` map toolbar checkbox or `View -> Show Grid Coordinates`. Selected token coordinates also appear in DM Session Controls for private sharing.
 - Active-turn indicator arrow remains visible above the current visible token for the full turn (including in player view).
 - Status / concentration controls:
   - `Concentration...` starts concentration and asks for a duration (rounds).
@@ -206,12 +196,12 @@ You build clips in the timeline, trigger encounters from battle markers, then re
 - Death-save actions are available for unconscious status and update persistent logic.
 
 ## 12) Token Profiles and Persistence
-- Profiles store base combat fields and persistent values (including current HP, death saves, token footprint size, and token visual-fit mode).
+- Profiles store base combat fields and persistent values (including current HP, death saves, ability modifiers, token footprint size, and token visual-fit mode).
 - You can edit profiles from:
-  - `Edit -> Manage Token Profiles`
+  - `Edit -> Manage Token Profiles` (opens the two-page open-book Token Profiles binder)
   - Encounter Setup token-list context menu
-  - DM Live Control Panel -> Encounter Token Controls -> `Edit Profile...` (opens Token Profile Management first)
-- Profile `Size` is entered with two fields (`W x H`) plus a `grid squares` label for clarity.
+  - Live Battle token palette or DM Session Controls -> `Edit Profile...`
+- The open-book spread shows the token portrait and read-only `Persistent Current HP` bar on the left page (with an immediate `Reset Current HP to Max` button), and `Combat Stats`, faceted ruby d20 `Ability Modifiers`, and `Token Appearance` (`Width`, `Height`, `Visual Fit`, and a live footprint preview) on the right page.
 - `Visual Fit` controls whether token art stretches to fill its footprint or stays contained inside it.
 - Initiative values and team assignments are encounter runtime data managed from DM tools / Initiative Manager (not token profile base stats).
 - Deleting a profile removes stored base/persistent values.
@@ -245,7 +235,7 @@ You build clips in the timeline, trigger encounters from battle markers, then re
 - Use `Copy Report` to paste into chat/email, or `Save Report...` to export a `.txt` file.
 - Include one report per issue when possible to keep triage clear.
 
-## 15) AI Art Consistency Guide (Battle Maps + Tokens)
+## 16) AI Art Consistency Guide (Battle Maps + Tokens)
 - Keep one shared art direction across your campaign assets:
   - hand-painted fantasy tabletop look
   - readable silhouettes and terrain shapes

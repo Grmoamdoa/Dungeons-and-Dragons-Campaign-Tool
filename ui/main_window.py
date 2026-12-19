@@ -72,7 +72,7 @@ from .theme.campaign_title import CampaignTitle, campaign_name
 from .theme.textures import reduced_decoration
 from .theme import (
     BrassCheckBox, BrassDivider, EnamelButton, FramedBrassPanel, LeatherFrame, ParchmentCard,
-    ScopeBadge, WalnutFrame, apply_v13_theme,
+    ScopeBadge, WalnutFrame, apply_v13_theme, set_reduced_decoration,
 )
 from .theme.tokens import (
     resource_dir, BRASS_BRIGHT, BRASS_DARK, BRASS_MID, CONTROL_GAP, ENAMEL_RAMPS,
@@ -90,6 +90,7 @@ CURRENT_PROJECT_VERSION = LATEST_PROJECT_VERSION
 MOVEMENT_COUNT_SETTINGS_KEY = "encounter/movement_count_mode"
 MOVEMENT_COUNT_MODE_DEFAULT = "5e_simple"
 MOVEMENT_COUNT_MODES = {"5e_simple", "orthogonal", "dmg_alternating"}
+REDUCED_DECORATION_SETTINGS_KEY = "appearance/reduced_decoration"
 
 try:
     from .battle_map_widget import DEFAULT_MAP_PATH
@@ -453,6 +454,10 @@ class MainWindow(QMainWindow):
                 type=str,
             )
         )
+        if self._hotkey_settings.contains(REDUCED_DECORATION_SETTINGS_KEY):
+            set_reduced_decoration(
+                self._hotkey_settings.value(REDUCED_DECORATION_SETTINGS_KEY, False, type=bool)
+            )
         self._hotkey_actions: dict[str, dict[str, Any]] = {}
         self._hotkey_action_order: list[str] = []
         self._custom_hotkeys: dict[str, str] = {}
@@ -811,6 +816,19 @@ class MainWindow(QMainWindow):
         self.show_grid_coords_action.setEnabled(False)
         view_menu.addAction(self.show_grid_coords_action)
         self._register_hotkey_action("view.show_grid_coords", "View", self.show_grid_coords_action)
+        self.reduced_decoration_action = QAction("Reduced Decoration", self)
+        self.reduced_decoration_action.setCheckable(True)
+        self.reduced_decoration_action.setChecked(reduced_decoration(self))
+        self.reduced_decoration_action.setToolTip(
+            "Use simpler flat surfaces and disable decorative textures and animations."
+        )
+        self._connect_safe(
+            self.reduced_decoration_action.toggled,
+            self._handle_reduced_decoration_toggled,
+            "_handle_reduced_decoration_toggled",
+        )
+        view_menu.addAction(self.reduced_decoration_action)
+        self._register_hotkey_action("view.reduced_decoration", "View", self.reduced_decoration_action)
         view_menu.addSeparator()
         self.player_battle_follow_dm_stage_action = QAction("Player Battle: Follow DM Stage", self)
         self.player_battle_follow_dm_stage_action.setCheckable(True)
@@ -1088,6 +1106,16 @@ class MainWindow(QMainWindow):
         self.inspector_art.setMaximumHeight(86)
         layout.addWidget(self.inspector_art, 1)
         return self.clip_inspector
+
+    def _handle_reduced_decoration_toggled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self._hotkey_settings.setValue(REDUCED_DECORATION_SETTINGS_KEY, flag)
+        set_reduced_decoration(flag)
+        if hasattr(self, "inspector_art") and self.inspector_art is not None:
+            has_clip = bool(
+                self.timeline_editor and getattr(self.timeline_editor, "selected_clip_data", None)
+            )
+            self.inspector_art.setVisible(has_clip and not flag)
 
     @staticmethod
     def _normalize_movement_count_mode(mode: Any) -> str:

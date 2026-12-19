@@ -12,7 +12,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     if (Test-Path $versionFile) {
         $Version = (Get-Content -Path $versionFile -TotalCount 1).Trim()
     } else {
-        $Version = "1.3.0"
+        $Version = "1.3.1"
     }
 }
 $venvDir = Join-Path $projectRoot ".venv-packaging"
