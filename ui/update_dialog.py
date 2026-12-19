@@ -12,6 +12,7 @@ from PyQt6.QtCore import QSettings, QThread, QUrl, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QDialog,
+    QBoxLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -327,9 +328,17 @@ class UpdateDialog(QDialog):
         button_row.addWidget(self.check_again_button)
         button_row.addWidget(self.primary_button)
         button_row.addWidget(self.cancel_or_close_button)
-        layout.addLayout(release_row)
-        layout.addLayout(button_row)
+        self._footer = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._footer.addLayout(release_row)
+        self._footer.addLayout(button_row)
+        layout.addLayout(self._footer)
         apply_v13_theme(self, "mixed")
+
+    def _show_install_action(self, visible: bool) -> None:
+        self.primary_button.setVisible(visible)
+        self._footer.setDirection(
+            QBoxLayout.Direction.TopToBottom if visible else QBoxLayout.Direction.LeftToRight
+        )
 
     def _set_release_notes_visible(self, visible: bool) -> None:
         self._notes_card.setVisible(visible)
@@ -359,7 +368,7 @@ class UpdateDialog(QDialog):
         self._set_release_notes_visible(False)
         self.notice_label.setVisible(False)
         self.skip_version_button.setVisible(False)
-        self.primary_button.setVisible(False)
+        self._show_install_action(False)
         self.check_again_button.setVisible(True)
         self._set_cancel_or_close_text("Close")
 
@@ -390,7 +399,7 @@ class UpdateDialog(QDialog):
         self._set_release_notes_visible(False)
         self.notice_label.setVisible(False)
         self.skip_version_button.setVisible(False)
-        self.primary_button.setVisible(False)
+        self._show_install_action(False)
         self.check_again_button.setVisible(False)
         self._set_cancel_or_close_text("Close")
         self.cancel_or_close_button.setEnabled(True)
@@ -430,7 +439,7 @@ class UpdateDialog(QDialog):
         self._set_release_notes_visible(False)
         self.notice_label.setVisible(False)
         self.skip_version_button.setVisible(False)
-        self.primary_button.setVisible(False)
+        self._show_install_action(False)
         self.check_again_button.setVisible(True)
         self._set_cancel_or_close_text("Close")
         self.cancel_or_close_button.setEnabled(True)
@@ -453,7 +462,7 @@ class UpdateDialog(QDialog):
             self._set_release_notes_visible(False)
             self.notice_label.setVisible(False)
             self.skip_version_button.setVisible(False)
-            self.primary_button.setVisible(False)
+            self._show_install_action(False)
             self.check_again_button.setVisible(True)
             return
 
@@ -480,7 +489,7 @@ class UpdateDialog(QDialog):
             )
             self.primary_button.setText("Download && Install")
             self.primary_button.setEnabled(True)
-            self.primary_button.setVisible(True)
+            self._show_install_action(True)
             notice = _unsigned_platform_notice(self._install_context)
             self.notice_label.setText(notice)
             self.notice_label.setVisible(bool(notice))
@@ -493,7 +502,7 @@ class UpdateDialog(QDialog):
             )
             self.notice_label.setText(reason)
             self.notice_label.setVisible(True)
-            self.primary_button.setVisible(False)
+            self._show_install_action(False)
 
     @pyqtSlot()
     def _handle_primary_clicked(self) -> None:

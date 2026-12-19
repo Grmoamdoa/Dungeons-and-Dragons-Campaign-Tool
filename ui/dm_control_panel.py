@@ -1116,7 +1116,8 @@ class DMControlPanelDialog(QDialog):
         self.battle_token_list.viewport().setAutoFillBackground(False)
         token_layout.addWidget(self.battle_token_list, 1)
 
-        self.selected_token_location_label = QLabel("Location: --")
+        self.selected_token_location_label = QLabel("No token selected")
+        self.selected_token_location_label.setTextFormat(Qt.TextFormat.PlainText)
         self.selected_token_location_label.setFont(ui_font(10))
         self.selected_token_location_label.setStyleSheet(f"color: {INK_MUTED_PARCHMENT}; background: transparent;")
         token_layout.addWidget(self.selected_token_location_label)
@@ -2074,7 +2075,7 @@ class DMControlPanelDialog(QDialog):
             self.toggle_visibility_button.set_variant("destructive")
         elif hidden_count == 0:
             self.toggle_visibility_button.setText("Set Hidden")
-            self.toggle_visibility_button.set_variant("primary")
+            self.toggle_visibility_button.set_variant("secondary")
         else:
             self.toggle_visibility_button.setText("Set Hidden (Mixed)")
             self.toggle_visibility_button.set_variant("accent")
@@ -2094,14 +2095,16 @@ class DMControlPanelDialog(QDialog):
         if len(selected_tokens) == 1:
             token = selected_tokens[0]
             token_name = str(token.get("name", "Token"))
-            location = str(token.get("grid_location") or "").strip() or "--"
             visibility = str(token.get("player_visibility", "visible")).strip().lower()
-            visibility_text = "hidden" if visibility == "hidden" else "visible"
-            self.selected_token_location_label.setText(f"Location: {location} ({token_name}, {visibility_text})")
+            visibility_text = "Hidden" if visibility == "hidden" else "Visible"
+            # Leave room for visibility even when a token has a long custom name.
+            metrics = self.selected_token_location_label.fontMetrics()
+            name = metrics.elidedText(token_name, Qt.TextElideMode.ElideRight, 24 * metrics.averageCharWidth())
+            self.selected_token_location_label.setText(f"{name} · {visibility_text}")
         elif len(selected_tokens) > 1:
-            self.selected_token_location_label.setText(f"Location: {len(selected_tokens)} tokens selected")
+            self.selected_token_location_label.setText(f"{len(selected_tokens)} tokens selected")
         else:
-            self.selected_token_location_label.setText("Location: --")
+            self.selected_token_location_label.setText("No token selected")
 
     def _handle_battle_token_selection_committed(self, selected_id: str, selected_ids: list) -> None:
         if self._is_refreshing_battle_tokens_ui:
@@ -2311,7 +2314,7 @@ class LiveBattleWorkspace(QWidget):
         row.addStretch(1)
         row.addWidget(self.combat_status)
         self.start_combat_button = self._button("Start Combat", battle._request_start_combat, "primary")
-        self.next_turn_button = self._button("Next Turn (N)", battle.advance_turn, "primary")
+        self.next_turn_button = self._button("Next Turn (N)", battle.advance_turn, "accent")
         self.end_combat_button = self._button("End Combat", battle._request_end_combat)
         for button in (self.start_combat_button, self.next_turn_button, self.end_combat_button):
             row.addWidget(button)
@@ -2651,16 +2654,34 @@ class LiveBattleWorkspace(QWidget):
         self.play_button.setToolTip("Timeline playback resumes after the encounter")
         self.hide_clip_button = self._button("Hide Clip", None)
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setObjectName("battleVolumeSlider")
         self.volume_slider.setRange(0, 100)
         self.volume_slider.setAccessibleName("Clip Volume")
         self.volume_slider.setFixedWidth(92)
+        self.volume_slider.setStyleSheet(
+            f"QSlider#battleVolumeSlider {{ min-height: 24px; background: transparent; border: 2px solid transparent; border-radius: 4px; }}"
+            f"QSlider#battleVolumeSlider:focus {{ border-color: {FOCUS_ON_DARK}; }}"
+            f"QSlider#battleVolumeSlider::groove:horizontal {{ height: 5px; background: {GUNMETAL_WELL}; border: 1px solid {BRASS_DARK}; border-radius: 3px; }}"
+            f"QSlider#battleVolumeSlider::sub-page:horizontal {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {BRASS_MID}, stop:1 {BRASS_BRIGHT}); border: 1px solid {BRASS_DARK}; border-radius: 3px; }}"
+            f"QSlider#battleVolumeSlider::add-page:horizontal {{ background: {GUNMETAL_WELL}; border: 1px solid {BRASS_DARK}; border-radius: 3px; }}"
+            f"QSlider#battleVolumeSlider::handle:horizontal {{ width: 13px; height: 13px; margin: -5px 0; border-radius: 7px; "
+            f"background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {FOCUS_ON_DARK}, stop:0.55 {BRASS_BRIGHT}, stop:1 {BRASS_DARK}); "
+            f"border: 1px solid {BRASS_BRIGHT}; }}"
+            f"QSlider#battleVolumeSlider::handle:horizontal:hover {{ background: {FOCUS_ON_DARK}; border-color: {FOCUS_ON_DARK}; }}"
+            f"QSlider#battleVolumeSlider::handle:horizontal:pressed {{ background: {BRASS_MID}; border-color: {BRASS_BRIGHT}; }}"
+            f"QSlider#battleVolumeSlider::groove:horizontal:disabled, QSlider#battleVolumeSlider::add-page:horizontal:disabled {{ background: {GUNMETAL_WELL}; border-color: #4a3a26; }}"
+            f"QSlider#battleVolumeSlider::sub-page:horizontal:disabled {{ background: {BRASS_DARK}; border-color: #4a3a26; }}"
+            f"QSlider#battleVolumeSlider::handle:horizontal:disabled {{ background: #5a4834; border-color: {BRASS_DARK}; }}"
+        )
         self.volume_label = QLabel("Volume 100%")
+        self.volume_label.setFont(ui_font(11, tabular=True))
+        self.volume_label.setStyleSheet(f"color: {INK_ON_DARK}; background: transparent;")
         volume = QHBoxLayout()
         volume.addWidget(self.volume_label)
         volume.addWidget(self.volume_slider)
         self.open_dm_panel_button = self._button("DM Panel…", open_panel)
         self.reset_button = self._button("Reset", None, "destructive")
-        self.apply_button = self._button("Apply Clip Changes", None, "accent")
+        self.apply_button = self._button("Apply Clip Changes", None, "primary")
         controls.addWidget(self.play_button, 0, 0)
         controls.addWidget(self.hide_clip_button, 0, 1)
         controls.addLayout(volume, 0, 2, 1, 2)

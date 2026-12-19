@@ -299,6 +299,17 @@ class Phase2SupportDialogTests(unittest.TestCase):
                     self.assertLessEqual(abs(browser.cursorRect().top()), 2)
                     self.assertTrue(browser.hasFocus())
 
+    def test_manual_update_actions_share_one_row(self):
+        info = UpdateInfo("1.3.0", "1.3.1", True, "Notes", "", "", "darwin-arm64", None)
+        dialog = self.show_dialog(UpdateDialog(
+            settings=self.settings, preloaded_update=info, auto_start_check=False,
+        ))
+        dialog.resize(540, 420)
+        self.app.processEvents()
+        self.assertTrue(dialog.primary_button.isHidden())
+        self.assertTrue(dialog.skip_version_button.isVisible())
+        self.assertEqual(dialog.skip_version_button.y(), dialog.cancel_or_close_button.y())
+
     def test_update_semantic_controls_across_ready_available_download_and_error(self):
         context = InstallContext(True, "darwin-arm64", True, False, None)
         dialog = self.show_dialog(UpdateDialog(

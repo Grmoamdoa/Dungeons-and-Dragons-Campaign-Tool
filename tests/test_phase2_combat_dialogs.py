@@ -298,6 +298,15 @@ class Phase2CombatDialogTests(unittest.TestCase):
         self.assertTrue(dialog.sequence_context_label.isVisible())
         self.assertEqual(dialog.sequence_context_label.text(), "AOE Target 1 of 3")
 
+        for size in (dialog.size(), dialog.minimumSize()):
+            dialog.resize(size)
+            QApplication.processEvents()
+            group = dialog.conditions_group_box
+            conditions = dialog.conditions_list_widget.geometry()
+            durations = dialog.condition_durations_group_box.geometry()
+            self.assertTrue(group.rect().contains(conditions))
+            self.assertEqual(conditions.bottom(), durations.bottom())
+
         # Attack + Hit: Damage enabled, Healing disabled & zeroed
         self.assertTrue(dialog.damage_spinbox.isEnabled())
         self.assertFalse(dialog.healing_spinbox.isEnabled())

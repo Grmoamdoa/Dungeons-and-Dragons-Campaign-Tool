@@ -1165,6 +1165,30 @@ class TestLiveBattleWorkspace(unittest.TestCase):
         self.assertNotIn("#7a2816", standalone_html)
         self.assertNotIn("#922119", standalone_html)
 
+    def test_v13_polish_button_variants_and_brass_volume_slider(self):
+        from PyQt6.QtWidgets import QSlider
+        from ui.theme.tokens import BRASS_BRIGHT, BRASS_DARK, BRASS_MID
+
+        self.assertEqual(self.workspace.start_combat_button.variant, "primary")
+        self.assertEqual(self.workspace.next_turn_button.variant, "accent")
+        self.assertEqual(self.workspace.apply_button.variant, "primary")
+        self.assertEqual(self.panel.apply_to_campaign_button.variant, "primary")
+
+        slider = self.workspace.volume_slider
+        self.assertIsInstance(slider, QSlider)
+        self.assertEqual(slider.orientation(), Qt.Orientation.Horizontal)
+        self.assertEqual(slider.objectName(), "battleVolumeSlider")
+        style = slider.styleSheet()
+        for token in (
+            "::groove:horizontal",
+            "::sub-page:horizontal",
+            "::handle:horizontal",
+            BRASS_BRIGHT,
+            BRASS_MID,
+            BRASS_DARK,
+        ):
+            self.assertIn(token, style)
+
 
 if __name__ == "__main__":
     unittest.main()

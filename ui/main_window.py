@@ -255,6 +255,8 @@ class MoveTokenToStageDialog(QDialog):
                 f"#destinationStage:focus {{ border: 2px solid {BRASS_BRIGHT}; padding: 5px 9px; }}"
                 f"#destinationStage::indicator:unchecked {{ width: 14px; height: 14px; border-radius: 8px;"
                 f" border: 2px solid #D6C3A5; background: rgba(18, 13, 9, 170); }}"
+                f"#destinationStage::indicator:checked {{ width: 8px; height: 8px; border-radius: 9px;"
+                f" border: 5px solid {BRASS_BRIGHT}; background: #21180F; }}"
                 f"#destinationStage::indicator:unchecked:hover {{ border-color: {BRASS_BRIGHT}; }}"
             )
             self.stage_buttons.addButton(row, index)
@@ -263,17 +265,18 @@ class MoveTokenToStageDialog(QDialog):
             first_destination = next((i for i, tier in enumerate(tiers) if tier["id"] != current_id), 0)
             self.stage_buttons.button(first_destination).setChecked(True)
         stage_scroll.setWidget(rows)
-        stage_scroll.setFixedHeight(min(rows.sizeHint().height(), 245) + 2)
+        stage_scroll.setMaximumHeight(min(rows.sizeHint().height(), 245) + 2)
         self.stage_buttons.buttonToggled.connect(
             lambda button, checked: stage_scroll.ensureWidgetVisible(button) if checked else None
         )
-        layout.addWidget(stage_scroll)
+        layout.addWidget(stage_scroll, 1)
 
         self.reserve_checkbox = BrassCheckBox("Set to Reserve after moving")
         layout.addWidget(self.reserve_checkbox)
-        caption = QLabel("Keeps token off initiative until reactivated (applies to all selected tokens).")
+        caption = QLabel("Keeps all moved tokens out of initiative until reactivated.")
+        caption.setWordWrap(True)
         caption.setProperty("themeMuted", True)
-        font = ui_font()
+        font = ui_font(10)
         font.setItalic(True)
         caption.setFont(font)
         caption.setContentsMargins(26, 0, 0, 4)

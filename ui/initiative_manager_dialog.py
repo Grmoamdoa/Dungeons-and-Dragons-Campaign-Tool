@@ -87,7 +87,9 @@ class _InitiativeRollDelegate(QStyledItemDelegate):
             return
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = option.rect.adjusted(4, 3, -4, -3)
+        painter.fillRect(option.rect.left(), option.rect.bottom(), option.rect.width(), 1,
+                         QColor(theme_tokens.PARCHMENT_DIVIDER))
+        rect = option.rect.adjusted(4, 3, -4, -4)
         selected = bool(option.state & option.state.State_Selected)
         fill = QColor(ROLL_BG_SELECTED_HEX if selected else ROLL_BG_HEX)
         border = QColor(theme_tokens.FOCUS_ON_LIGHT if selected else ROLL_BORDER_HEX)
@@ -287,23 +289,9 @@ class InitiativeManagerDialog(QDialog):
         self._teams_scroll.setWidget(self._teams_scroll_container)
         teams_layout.addWidget(self._teams_scroll)
 
-        # Amber highlight hint strip
-        self._focus_hint = QLabel(
-            "Enter initiative rolls in the highlighted column. Blank means not set.",
-            shell,
-        )
+        self._focus_hint = QLabel(shell)
         self._focus_hint.setWordWrap(True)
         self._focus_hint.setFont(theme_tokens.ui_font(12))
-        self._focus_hint.setStyleSheet(
-            "QLabel {"
-            f"background-color: {ROLL_BG_HEX};"
-            f"border: 1px solid {ROLL_BORDER_HEX};"
-            "border-radius: 6px;"
-            "padding: 6px 10px;"
-            "font-weight: 600;"
-            f"color: {theme_tokens.INK_ON_PARCHMENT};"
-            "}"
-        )
 
         # Deckled parchment initiative table card
         self._table_card = ParchmentCard(title="Initiative Order", parent=shell)
@@ -521,28 +509,10 @@ class InitiativeManagerDialog(QDialog):
             self._focus_hint.setText(
                 "Full Manual is ON. Every manual rule control is active until you turn it off."
             )
-            self._focus_hint.setStyleSheet(
-                "QLabel {"
-                f"background-color: {theme_tokens.AMBER_OVERRIDE.default[0]};"
-                f"border: 1px solid {theme_tokens.BRASS_DARK};"
-                "border-radius: 6px;"
-                "padding: 6px 10px;"
-                "font-weight: 600;"
-                f"color: {theme_tokens.INK_ON_PARCHMENT};"
-                "}"
-            )
         else:
-            self._focus_hint.setText("Enter initiative rolls in the highlighted column. Blank means not set.")
-            self._focus_hint.setStyleSheet(
-                "QLabel {"
-                f"background-color: {ROLL_BG_HEX};"
-                f"border: 1px solid {ROLL_BORDER_HEX};"
-                "border-radius: 6px;"
-                "padding: 6px 10px;"
-                "font-weight: 600;"
-                f"color: {theme_tokens.INK_ON_PARCHMENT};"
-                "}"
-            )
+            self._focus_hint.setText("Enter initiative rolls in the gold cells. Leave a roll blank to unset it.")
+        ink = theme_tokens.BRASS_BRIGHT if checked else theme_tokens.INK_ON_DARK
+        self._focus_hint.setStyleSheet(f"QLabel {{ color: {ink}; background: transparent; padding: 3px 0; }}")
 
     def _handle_full_manual_toggled(self, checked: bool) -> None:
         if hasattr(self._battle_map_widget, "set_full_manual_mode"):

@@ -118,7 +118,7 @@ class ActionResolutionDialog(QDialog):
 
         self._card = ParchmentCard(title="Resolve Action", parent=shell)
         card_layout = self._card.content_layout
-        card_layout.setSpacing(8)
+        card_layout.setSpacing(6)
 
         context_row = QHBoxLayout()
         context_row.setSpacing(8)
@@ -240,8 +240,11 @@ class ActionResolutionDialog(QDialog):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             self.conditions_list_widget.addItem(item)
-        self.conditions_list_widget.setMinimumHeight(145)
-        self.conditions_list_widget.setMaximumHeight(185)
+        self.conditions_list_widget.setStyleSheet(
+            f"QListWidget {{ background: {theme_tokens.PARCHMENT_INPUT}; "
+            f"border: 1px solid {theme_tokens.PARCHMENT_DIVIDER}; border-radius: 5px; padding: 2px; }}"
+        )
+        self.conditions_list_widget.setMinimumHeight(48)
         left_col.addWidget(self.conditions_list_widget, 1)
         conditions_split.addLayout(left_col, 2)
 
@@ -268,8 +271,7 @@ class ActionResolutionDialog(QDialog):
         self._durations_scroll.setWidgetResizable(True)
         self._durations_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._durations_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._durations_scroll.setMinimumHeight(140)
-        self._durations_scroll.setMaximumHeight(180)
+        self._durations_scroll.setMinimumHeight(40)
         self._durations_scroll.viewport().setAutoFillBackground(False)
         self._durations_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
@@ -308,7 +310,8 @@ class ActionResolutionDialog(QDialog):
         self.notes_edit = QTextEdit(self.notes_group_box)
         self.notes_edit.setPlaceholderText("Any additional details for the event log...")
         self.notes_edit.setTabChangesFocus(True)
-        self.notes_edit.setFixedHeight(76)
+        self.notes_edit.setMinimumHeight(40)
+        self.notes_edit.setMaximumHeight(76)
         self.notes_edit.setAccessibleName("DM Notes")
         notes_layout.addWidget(notes_label)
         notes_layout.addWidget(self.notes_edit)

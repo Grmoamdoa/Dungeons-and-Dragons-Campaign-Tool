@@ -6,7 +6,7 @@
 
 Sequence scene artwork, ambient music, and battle encounters on a single timeline—then project a spoiler-free Player View to a TV or second monitor while running combat, fog of war, and live overrides from your DM screen.
 
-[Download v1.3.1](https://github.com/Grmoamdoa/Dungeons-and-Dragons-Campaign-Tool/releases/latest) · [How It Works](#play-by-play-how-a-session-runs) · [What's New in v1.3](#whats-new-in-v13) · [Install](#install-packaged-app) · [Run From Source](#run-from-source)
+[Download v1.3.2](https://github.com/Grmoamdoa/Dungeons-and-Dragons-Campaign-Tool/releases/latest) · [How It Works](#play-by-play-how-a-session-runs) · [What's New in v1.3](#whats-new-in-v13) · [Install](#install-packaged-app) · [Run From Source](#run-from-source)
 
 <br>
 
@@ -118,8 +118,8 @@ Each token asset stores reusable base stats (`Max HP`, `Armor Class`, `Speed`, `
 Packaged installers are the recommended way to run **D&D Campaign Presenter**.
 
 Download the latest installer from [GitHub Releases](https://github.com/Grmoamdoa/Dungeons-and-Dragons-Campaign-Tool/releases/latest):
-- **macOS Apple Silicon (arm64):** `DND-Campaign-Presenter-1.3.1-macOS.dmg`
-- **Windows x64** *(also compatible with Windows Arm64)*: `DND-Campaign-Presenter-1.3.1-Windows-x64-Setup.exe`
+- **macOS Apple Silicon (arm64):** `DND-Campaign-Presenter-1.3.2-macOS.dmg`
+- **Windows x64** *(also compatible with Windows Arm64)*: `DND-Campaign-Presenter-1.3.2-Windows-x64-Setup.exe`
 
 > **Unsigned build note:** Releases are currently unsigned, so macOS Gatekeeper and Windows SmartScreen may show a warning on first launch. This is expected until code signing/notarization is added.
 
@@ -132,7 +132,7 @@ Download the latest installer from [GitHub Releases](https://github.com/Grmoamdo
 
 ### Windows
 
-1. Run `DND-Campaign-Presenter-1.3.1-Windows-x64-Setup.exe`.
+1. Run `DND-Campaign-Presenter-1.3.2-Windows-x64-Setup.exe`.
 2. Complete the installer steps.
 3. Launch the app from the Start Menu or desktop shortcut.
 4. If SmartScreen warns on first launch, choose **More info → Run anyway** if you trust the download source.

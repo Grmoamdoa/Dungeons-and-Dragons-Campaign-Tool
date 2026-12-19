@@ -7,7 +7,7 @@ from uuid import uuid4
 from typing import Union, TYPE_CHECKING, List, Dict, Tuple, Optional, Callable
 
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QPushButton, QWidget,
+    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QWidget,
     QSpinBox, QFileDialog, QSizePolicy, QListWidget, QListWidgetItem, QMessageBox,
     QScrollArea, QComboBox, QColorDialog, QLineEdit, QTabBar, QStyle, QGridLayout, QFrame, QToolButton, QToolTip, QBoxLayout
 )
@@ -278,16 +278,15 @@ class _MapDropTarget(QWidget):
 
 
 class MapImageDropField(_MapDropTarget):
-    def __init__(self, label: QLabel, browse_button: QPushButton, parent=None):
+    def __init__(self, label: QLabel, parent=None):
         super().__init__(parent)
         self.setObjectName("MapImageDropField")
         self.setProperty("surface", "light")
         self.setAccessibleName("Current stage map")
         self.setToolTip("Drop a map image here or browse for one.")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(9, 3, 3, 3)
+        layout.setContentsMargins(9, 3, 9, 3)
         layout.addWidget(label, 1)
-        layout.addWidget(browse_button)
 
 
 class TierMapDropField(_MapDropTarget):
@@ -1760,6 +1759,7 @@ class EncounterSetupDialog(QDialog):
         self._preview_label.zoomChanged.connect(self._update_preview_zoom_label)
         zoom = QHBoxLayout()
         zoom.setSpacing(4)
+        zoom.addStretch(1)
         self._preview_zoom_out_button = _button("−", self._preview_label.zoomOut)
         self._preview_zoom_out_button.setAccessibleName("Zoom out")
         self._preview_zoom_label = QLabel("100%")
@@ -1862,9 +1862,12 @@ class EncounterSetupDialog(QDialog):
         self._map_path_label = _ElidedLabel("No map selected")
         self._map_path_label.setStyleSheet(f"color: {theme_tokens.INK_ON_PARCHMENT}; background: transparent;")
         self._browse_map_button = _button("Browse Map…", self._browse_map)
-        self._map_drop_field = MapImageDropField(self._map_path_label, self._browse_map_button)
+        self._map_drop_field = MapImageDropField(self._map_path_label)
         self._map_drop_field.mapDropped.connect(self._set_map_path_on_ui)
-        card.content_layout.addWidget(self._map_drop_field)
+        map_row = QHBoxLayout()
+        map_row.addWidget(self._map_drop_field, 1)
+        map_row.addWidget(self._browse_map_button)
+        card.content_layout.addLayout(map_row)
 
         switcher = QHBoxLayout()
         self._stage_switcher = _StageSwitcher()
@@ -1873,6 +1876,7 @@ class EncounterSetupDialog(QDialog):
         self._stage_switcher.setMinimumWidth(125)
         self._stage_switcher.currentIndexChanged.connect(self._stage_combo_changed)
         self._manage_stages_button = _button("Manage Stages…", self._open_stage_manager)
+        self._browse_map_button.setFixedWidth(self._manage_stages_button.sizeHint().width())
         switcher.addWidget(self._stage_switcher, 1)
         switcher.addWidget(self._manage_stages_button)
         card.content_layout.addLayout(switcher)

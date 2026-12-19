@@ -137,6 +137,9 @@ class EncounterSetupTests(unittest.TestCase):
                 dialog = self.dialog({"map_tiers": stages, "battle_music_path": self.track})
                 self.assertEqual((dialog.width(), dialog.height()), (1200, 850))
                 self.assertEqual(dialog._stage_tabs.count(), count)
+                self.assertIs(dialog._map_drop_field.parentWidget(), dialog._browse_map_button.parentWidget())
+                self.assertLess(dialog._map_drop_field.geometry().right(), dialog._browse_map_button.x())
+                self.assertEqual(dialog._browse_map_button.x(), dialog._manage_stages_button.x())
                 self.assertTrue(dialog.property("_v13_themed"))
                 inspector = dialog._inspector_scroll.widget()
                 self.assertEqual([label.text() for label in inspector.findChildren(QLabel, "encounterSectionTitle")],
@@ -178,6 +181,8 @@ class EncounterSetupTests(unittest.TestCase):
                 self.assertEqual(dialog._inspector_scroll.horizontalScrollBar().maximum(), 0)
                 self.assertTrue(dialog.rect().contains(dialog._save_button.mapTo(dialog, QPoint())))
                 self.assertLess(dialog._stage_tabs.geometry().bottom(), dialog._preview_zoom_fit_button.y())
+                for button in (dialog._preview_zoom_in_button, dialog._preview_zoom_out_button):
+                    self.assertLessEqual(button.width(), button.sizeHint().width() + 2)
                 self.assertGreaterEqual(dialog._preview_label.height(), 190)
                 self.assertLess(dialog._save_button.mapTo(dialog, QPoint()).y(),
                                 dialog._preview_label.mapTo(dialog, QPoint()).y())

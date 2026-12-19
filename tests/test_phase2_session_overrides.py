@@ -311,6 +311,10 @@ class Phase2SessionOverridesTests(unittest.TestCase):
 
         def single(dialog):
             self.assertEqual(dialog.windowTitle(), "Move Token to Stage")
+            caption = next(label for label in dialog.findChildren(QLabel)
+                           if "reactivated" in label.text())
+            self.assertTrue(caption.wordWrap())
+            self.assertGreaterEqual(caption.height(), caption.heightForWidth(caption.width()))
             self.assertEqual(dialog.context_label.text(), "Selected: Scout · Currently on Stage 1")
             self.assertEqual(dialog.stage_buttons.button(1).text(), "Stage 2 · Forest Camp")
             self.assertEqual(dialog.selected_stage_id(), "forest")
@@ -858,3 +862,71 @@ class Phase2SessionOverridesTests(unittest.TestCase):
         self.assertEqual(live_lever._anim.state(), QVariantAnimation.State.Running)
         self.assertGreater(live_lever._pos, 0.0)
         self.assertFalse(session_lever.isChecked())
+
+    def test_session_panel_v13_polish_visibility_variant_skip_access_and_token_status(self):
+        self.panel.set_session_controls_state(False, True)
+        self.panel.show()
+        self.app.processEvents()
+
+        # Manual skip entry controls remain visible in both Select / Move and Draw Skip modes.
+        skip_widgets = (
+            self.panel.skip_start_input,
+            self.panel.skip_end_input,
+            self.panel.add_skip_range_button,
+            self.panel.remove_skip_range_button,
+        )
+        for mode_index in (0, 1, 0):
+            self.panel.skip_mode.setCurrentIndex(mode_index)
+            self.app.processEvents()
+            for widget in skip_widgets:
+                self.assertTrue(widget.isVisible())
+
+        tokens = [
+            {
+                "id": "tok-1",
+                "name": "Ember",
+                "grid_location": "F4",
+                "hp": 22,
+                "max_hp": 28,
+                "initiative": 15,
+                "player_visibility": "visible",
+                "combat_participation": "active",
+            },
+            {
+                "id": "tok-2",
+                "name": "Shade",
+                "grid_location": "G7",
+                "hp": 14,
+                "max_hp": 14,
+                "initiative": 11,
+                "player_visibility": "hidden",
+                "combat_participation": "active",
+            },
+        ]
+        self.panel.set_battle_token_state(tokens, "tok-1")
+        self.app.processEvents()
+
+        # Visible selection keeps Set Hidden as secondary so Apply Clip Changes stays the sole primary green CTA.
+        self.assertEqual(self.panel.apply_to_campaign_button.variant, "primary")
+        self.assertEqual(self.panel.toggle_visibility_button.text(), "Set Hidden")
+        self.assertEqual(self.panel.toggle_visibility_button.variant, "secondary")
+        self.assertEqual(self.panel.selected_token_location_label.text(), "Ember · Visible")
+        self.assertNotIn("Location:", self.panel.selected_token_location_label.text())
+
+        # Hidden selection uses destructive Set Visible and shows Hidden status.
+        self.panel._handle_battle_token_selection_committed("tok-2", ["tok-2"])
+        self.assertEqual(self.panel.toggle_visibility_button.text(), "Set Visible")
+        self.assertEqual(self.panel.toggle_visibility_button.variant, "destructive")
+        self.assertEqual(self.panel.selected_token_location_label.text(), "Shade · Hidden")
+
+        # Mixed multi-select uses accent Set Hidden (Mixed) and reports selection count without redundant Location prefix.
+        self.panel._handle_battle_token_selection_committed("tok-2", ["tok-1", "tok-2"])
+        self.assertEqual(self.panel.toggle_visibility_button.text(), "Set Hidden (Mixed)")
+        self.assertEqual(self.panel.toggle_visibility_button.variant, "accent")
+        self.assertEqual(self.panel.selected_token_location_label.text(), "2 tokens selected")
+
+        # Clearing selection reverts to secondary Set Hidden and clean empty status.
+        self.panel._handle_battle_token_selection_committed("", [])
+        self.assertEqual(self.panel.toggle_visibility_button.text(), "Set Hidden")
+        self.assertEqual(self.panel.toggle_visibility_button.variant, "secondary")
+        self.assertEqual(self.panel.selected_token_location_label.text(), "No token selected")
