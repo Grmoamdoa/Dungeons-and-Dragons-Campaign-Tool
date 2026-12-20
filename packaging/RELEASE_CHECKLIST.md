@@ -5,7 +5,7 @@ Use this checklist for each public packaged release.
 ## 1. Prepare the Release
 
 - Confirm the GitHub repository (`Grmoamdoa/Dungeons-and-Dragons-Campaign-Tool`) is public and up to date.
-- Update the root `VERSION` file to the new release version (for example `1.3.3`) and commit.
+- Update the root `VERSION` file to the new release version (for example `1.3.4`) and commit.
 - Review open issues that would block packaging or installation.
 - Verify `README.md` installation steps still match the packaged release.
 
@@ -75,8 +75,8 @@ Record the SHA256 values in the release notes.
 - Download each artifact from GitHub once and confirm the uploaded files match local checksums.
 - Verify an installed older version sees the update via **Help → Check for Updates...**.
 
-## 1.3.3 Release Status
+## 1.3.4 Release Status
 
 - Peer-reviewed and verified across offscreen 1x/2x DPI unit suites and live macOS Cocoa QA.
 - Enforces Qt 6.9.1+ runtime floor (`PyQt6-Qt6>=6.9.1,<7`) and verifies the bundled macOS `QtCore` version during packaging.
-- Verify the published installers, update archive, and checksums, then confirm that v1.3.2 detects v1.3.3 on both platforms.
+- Verify the published installers, update archive, and checksums, then confirm that v1.3.2 detects v1.3.4 on both platforms.

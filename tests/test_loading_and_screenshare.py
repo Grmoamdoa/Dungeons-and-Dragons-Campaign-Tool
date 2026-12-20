@@ -211,6 +211,8 @@ class ScreenShareTests(unittest.TestCase):
             self.assertEqual(widget._add_single_asset_to_bin(path), "images")
         self.assertTrue(reader.autoTransform())
         self.assertEqual(reader.scaledSize(), QSize(512, 256))
+        if reader.device() is not None:
+            self.assertFalse(reader.device().isOpen())
         self.assertEqual(widget.scene_thumbnail(path).size(), QSize(512, 256))
         bad = self.root / "bad.png"
         bad.write_bytes(b"bad")

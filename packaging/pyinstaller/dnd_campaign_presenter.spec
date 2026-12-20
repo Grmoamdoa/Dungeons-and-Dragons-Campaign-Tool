@@ -15,7 +15,7 @@ version_file = project_root / "VERSION"
 default_version = (
     version_file.read_text(encoding="utf-8").strip().splitlines()[0].strip()
     if version_file.is_file()
-    else "1.3.3"
+    else "1.3.4"
 )
 app_version = (os.environ.get("APP_VERSION") or "").strip() or default_version
 

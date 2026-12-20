@@ -34,7 +34,7 @@ Run these from the project root.
 ```bash
 ./packaging/build_macos.sh
 # or pass an explicit version:
-./packaging/build_macos.sh 1.3.3
+./packaging/build_macos.sh 1.3.4
 ```
 
 Outputs:
@@ -46,7 +46,7 @@ Outputs:
 ```powershell
 .\packaging\build_windows.ps1
 # or pass an explicit version:
-.\packaging\build_windows.ps1 -Version 1.3.3
+.\packaging\build_windows.ps1 -Version 1.3.4
 ```
 
 Output:
@@ -58,10 +58,10 @@ For manual releases (GitHub Actions runs this automatically):
 
 ```bash
 python3 packaging/generate_update_manifest.py \
-  --version 1.3.3 \
-  --macos-dmg packaging/output/DND-Campaign-Presenter-1.3.3-macOS.dmg \
-  --macos-zip packaging/output/DND-Campaign-Presenter-1.3.3-macOS.zip \
-  --windows-exe packaging/output/DND-Campaign-Presenter-1.3.3-Windows-x64-Setup.exe \
+  --version 1.3.4 \
+  --macos-dmg packaging/output/DND-Campaign-Presenter-1.3.4-macOS.dmg \
+  --macos-zip packaging/output/DND-Campaign-Presenter-1.3.4-macOS.zip \
+  --windows-exe packaging/output/DND-Campaign-Presenter-1.3.4-Windows-x64-Setup.exe \
   --output packaging/output/latest.json \
   --checksums-output packaging/output/SHA256SUMS.txt
 ```
@@ -78,11 +78,11 @@ Correct examples:
 
 ```powershell
 cd "C:\path\to\Dungeons-and-Dragons-Campaign-Tool-main"
-.\packaging\build_windows.ps1 -Version 1.3.3
+.\packaging\build_windows.ps1 -Version 1.3.4
 ```
 
 ```powershell
-cd "C:\path\to\Dungeons-and-Dragons-Campaign-Tool-main"; .\packaging\build_windows.ps1 -Version 1.3.3
+cd "C:\path\to\Dungeons-and-Dragons-Campaign-Tool-main"; .\packaging\build_windows.ps1 -Version 1.3.4
 ```
 
 ## What the Build Scripts Do
@@ -107,11 +107,11 @@ cd "C:\path\to\Dungeons-and-Dragons-Campaign-Tool-main"; .\packaging\build_windo
 
 ### Automated Release (Recommended)
 
-1. Update the root `VERSION` file (for example, `1.3.3`) and commit.
+1. Update the root `VERSION` file (for example, `1.3.4`) and commit.
 2. Push a matching version tag:
 
 ```bash
-git tag v1.3.3
+git tag v1.3.4
 git push origin main --tags
 ```
 

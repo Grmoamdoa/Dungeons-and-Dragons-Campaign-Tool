@@ -662,12 +662,17 @@ class AssetBinWidget(FramedBrassPanel):
             item_icon = self.audio_icon
         else:
             reader = QImageReader(file_path)
-            reader.setAutoTransform(True)
-            bounds = THUMBNAIL_PIXMAP_SIZE
-            source = reader.size()
-            if source.isValid() and (source.width() > bounds.width() or source.height() > bounds.height()):
-                reader.setScaledSize(source.scaled(bounds, Qt.AspectRatioMode.KeepAspectRatio))
-            image = reader.read()
+            try:
+                reader.setAutoTransform(True)
+                bounds = THUMBNAIL_PIXMAP_SIZE
+                source = reader.size()
+                if source.isValid() and (source.width() > bounds.width() or source.height() > bounds.height()):
+                    reader.setScaledSize(source.scaled(bounds, Qt.AspectRatioMode.KeepAspectRatio))
+                image = reader.read()
+            finally:
+                device = reader.device()
+                if device is not None and device.isOpen():
+                    device.close()
             if image.isNull():
                 print(f"AssetBin: Warning - Could not create a thumbnail for {determined_type} '{file_name}'. Skipping.")
                 return None

@@ -7,7 +7,7 @@ import sys
 
 APP_NAME = "D&D Campaign Presenter"
 APP_BUNDLE_NAME = "DND Campaign Presenter"
-DEFAULT_APP_VERSION = "1.3.3"
+DEFAULT_APP_VERSION = "1.3.4"
 
 GITHUB_OWNER = "Grmoamdoa"
 GITHUB_REPO = "Dungeons-and-Dragons-Campaign-Tool"
