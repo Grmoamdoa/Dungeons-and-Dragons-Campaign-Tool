@@ -365,6 +365,7 @@ class BattleMapWidget(QWidget):
     ):
         super().__init__(parent)
         self.encounter_name = "Default Encounter"
+        self.player_show_grid_coords: bool = False
         self._map_pixmap: Union[QPixmap, None] = None
         self._token_pixmap_cache = {} # Cache source token pixmaps
         self._token_overlay_pixmap_cache = {} # Cache source-sized status overlays by (path, rgba)
@@ -2238,16 +2239,21 @@ class BattleMapWidget(QWidget):
         painter.scale(self._zoom_level, self._zoom_level)
         painter.translate(-self.view_offset.x(), -self.view_offset.y())
 
+        dm_visible_map_rect = QRectF()
         if self._map_pixmap and not self._map_pixmap.isNull():
             painter.drawPixmap(QPointF(0, 0), self._map_pixmap)
+            dm_visible_map_rect = QRectF(
+                self._widget_to_map_pos(viewport.topLeft()),
+                self._widget_to_map_pos(viewport.bottomRight()),
+            ).intersected(self._map_image_rect())
         else:
              self._draw_placeholder(painter, "No Map Loaded")
 
         painter.save()
         painter.setClipRect(self._map_image_rect(), Qt.ClipOperation.IntersectClip)
-        self._draw_difficult_terrain_squares(painter)
+        self._draw_difficult_terrain_squares(painter, visible_map_rect=dm_visible_map_rect)
         if self._docked:
-            self._draw_dm_fog_tint(painter)
+            self._draw_dm_fog_tint(painter, visible_map_rect=dm_visible_map_rect)
 
         if self.dm_grid_visible and self._map_pixmap and self.grid_size_px > 0:
             self._draw_grid_qt(painter)
@@ -2363,7 +2369,7 @@ class BattleMapWidget(QWidget):
 
         painter.save()
         painter.setClipRect(self._map_image_rect(), Qt.ClipOperation.IntersectClip)
-        self._draw_dm_fog_markers(painter)
+        self._draw_dm_fog_markers(painter, visible_map_rect=dm_visible_map_rect)
         self._draw_fog_drag_preview(painter)
         self._draw_difficult_terrain_drag_preview(painter)
         painter.restore()
@@ -2574,10 +2580,56 @@ class BattleMapWidget(QWidget):
             radius = pebble_size * scale
             painter.drawEllipse(center, radius, radius * 0.72)
 
-    def _draw_difficult_terrain_squares(self, painter: QPainter) -> None:
+    def _visible_grid_bounds(
+        self,
+        visible_map_rect: Optional[QRectF],
+        margin_px: float = 0.0,
+    ) -> Optional[tuple[int, int, int, int]]:
+        if visible_map_rect is None or self.grid_size_px <= 0:
+            return None
+        if visible_map_rect.isEmpty():
+            return (1, 0, 1, 0)
+        grid_size = float(self.grid_size_px)
+        min_gx = math.floor((visible_map_rect.left() - margin_px - self.grid_offset_x) / grid_size) - 1
+        max_gx = math.ceil((visible_map_rect.right() + margin_px - self.grid_offset_x) / grid_size)
+        min_gy = math.floor((visible_map_rect.top() - margin_px - self.grid_offset_y) / grid_size) - 1
+        max_gy = math.ceil((visible_map_rect.bottom() + margin_px - self.grid_offset_y) / grid_size)
+        return (min_gx, max_gx, min_gy, max_gy)
+
+    def _iter_visible_cell_entries(
+        self,
+        cell_map: dict[tuple[int, int], Any],
+        bounds: Optional[tuple[int, int, int, int]],
+    ):
+        if bounds is None:
+            yield from cell_map.items()
+            return
+        min_gx, max_gx, min_gy, max_gy = bounds
+        if min_gx > max_gx or min_gy > max_gy:
+            return
+        visible_count = (max_gx - min_gx + 1) * (max_gy - min_gy + 1)
+        if visible_count < len(cell_map):
+            for gx in range(min_gx, max_gx + 1):
+                for gy in range(min_gy, max_gy + 1):
+                    cell = (gx, gy)
+                    entry = cell_map.get(cell)
+                    if entry is not None:
+                        yield cell, entry
+            return
+        for cell, entry in cell_map.items():
+            gx, gy = cell
+            if min_gx <= gx <= max_gx and min_gy <= gy <= max_gy:
+                yield cell, entry
+
+    def _draw_difficult_terrain_squares(
+        self,
+        painter: QPainter,
+        visible_map_rect: Optional[QRectF] = None,
+    ) -> None:
         if self.grid_size_px <= 0 or not self.difficult_terrain_squares:
             return
-        for cell in self.difficult_terrain_squares:
+        bounds = self._visible_grid_bounds(visible_map_rect)
+        for cell, _entry in self._iter_visible_cell_entries(self.difficult_terrain_squares, bounds):
             self._draw_difficult_terrain_texture(painter, self._grid_to_map_rect(cell))
 
     def _draw_fog_squares_for_mode(
@@ -2586,12 +2638,25 @@ class BattleMapWidget(QWidget):
         mode: str,
         opacity: int,
         only_cells: Optional[set[tuple[int, int]]] = None,
+        visible_map_rect: Optional[QRectF] = None,
     ) -> None:
-        if self.grid_size_px <= 0:
+        if self.grid_size_px <= 0 or not self.fog_squares:
             return
-        for cell, fog_entry in self.fog_squares.items():
-            if only_cells is not None and cell not in only_cells:
-                continue
+        bounds = self._visible_grid_bounds(visible_map_rect)
+        items = (
+            self._iter_visible_cell_entries(self.fog_squares, bounds)
+            if only_cells is None
+            else (
+                (cell, fog_entry)
+                for cell, fog_entry in self.fog_squares.items()
+                if cell in only_cells
+                and (
+                    bounds is None
+                    or (bounds[0] <= cell[0] <= bounds[1] and bounds[2] <= cell[1] <= bounds[3])
+                )
+            )
+        )
+        for cell, fog_entry in items:
             if self.normalize_fog_mode(fog_entry.get("mode")) != mode:
                 continue
             rect = self._grid_to_map_rect(cell)
@@ -2604,18 +2669,34 @@ class BattleMapWidget(QWidget):
                 use_image_texture=(mode == FOG_MODE_ALL),
             )
 
-    def _draw_dm_fog_tint(self, painter: QPainter) -> None:
-        for cell, fog_entry in self.fog_squares.items():
+    def _draw_dm_fog_tint(
+        self,
+        painter: QPainter,
+        visible_map_rect: Optional[QRectF] = None,
+    ) -> None:
+        if self.grid_size_px <= 0 or not self.fog_squares:
+            return
+        bounds = self._visible_grid_bounds(visible_map_rect)
+        for cell, fog_entry in self._iter_visible_cell_entries(self.fog_squares, bounds):
             color = QColor(self.normalize_fog_color(fog_entry.get("color")))
             color.setAlpha(142 if fog_entry.get("mode") == FOG_MODE_ALL else 72)
             painter.fillRect(self._grid_to_map_rect(cell), color)
 
-    def _draw_dm_fog_markers(self, painter: QPainter) -> None:
+    def _draw_dm_fog_markers(
+        self,
+        painter: QPainter,
+        visible_map_rect: Optional[QRectF] = None,
+    ) -> None:
         if self.grid_size_px <= 0 or not self.fog_squares:
             return
         marker_size = max(18.0 / max(self._zoom_level, 0.01), self.grid_size_px * 0.38)
         outline_width = max(1.0 / max(self._zoom_level, 0.01), self.grid_size_px * 0.025)
+        bounds = self._visible_grid_bounds(visible_map_rect, margin_px=marker_size)
         for cell, fog_entry in self.fog_squares.items():
+            if bounds is not None and not (
+                bounds[0] <= cell[0] <= bounds[1] and bounds[2] <= cell[1] <= bounds[3]
+            ):
+                continue
             rect = self._grid_to_map_rect(cell)
             mode = self.normalize_fog_mode(fog_entry.get("mode"))
             color = QColor(self.normalize_fog_color(fog_entry.get("color")))
@@ -3478,6 +3559,51 @@ class BattleMapWidget(QWidget):
         self._zoom_to_fit_view()
         self._needs_initial_fit = False
 
+    def set_player_grid_coords_visible(self, enabled: bool) -> None:
+        self.player_show_grid_coords = bool(enabled)
+
+    def _player_map_area(self, size: QSize) -> QRectF:
+        area = QRectF(0, 0, size.width(), size.height())
+        if self.player_show_grid_coords and self.grid_size_px > 0 and size.width() >= 64 and size.height() >= 48:
+            area.adjust(26, 22, 0, 0)
+        return area
+
+    def _draw_player_rulers(self, painter, area, visible, dest, scale_x, scale_y):
+        painter.fillRect(QRectF(0, 0, area.right(), area.top()), QColor(LEATHER_DEEP))
+        painter.fillRect(QRectF(0, area.top(), area.left(), area.height()), QColor(LEATHER_DEEP))
+        painter.setPen(QColor(BRASS_MID))
+        painter.drawLine(QLineF(area.left(), area.top() - 0.5, area.right(), area.top() - 0.5))
+        painter.drawLine(QLineF(area.left() - 0.5, area.top(), area.left() - 0.5, area.bottom()))
+        font = painter.font()
+        font.setPixelSize(12)
+        painter.setFont(font)
+        painter.setPen(QColor(INK_ON_DARK))
+        for horizontal, start, end, offset, origin, scale in (
+            (True, visible.left(), visible.right(), self.grid_offset_x, dest.left(), scale_x),
+            (False, visible.top(), visible.bottom(), self.grid_offset_y, dest.top(), scale_y),
+        ):
+            step = self.grid_size_px
+            first = math.floor((start - offset) / step)
+            last = math.ceil((end - offset) / step)
+            stride = max(1, math.ceil(18 / (step * scale)))
+            painter.save()
+            painter.setClipRect(
+                QRectF(dest.left(), 0, dest.width(), area.top())
+                if horizontal
+                else QRectF(0, dest.top(), area.left(), dest.height())
+            )
+            for index in range(first + (-first % stride), last, stride):
+                cell = offset + index * step
+                center = origin + ((max(start, cell) + min(end, cell + step)) / 2 - start) * scale
+                if horizontal:
+                    label = self._grid_column_label(index)
+                    box = QRectF(center - stride * step * scale / 2, 0, stride * step * scale, area.top())
+                else:
+                    label = str(index + 1)
+                    box = QRectF(0, center - 9, area.left(), 18)
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, label)
+            painter.restore()
+
     def _render_player_battle_frame(
         self,
         target_size: QSize,
@@ -3504,21 +3630,12 @@ class BattleMapWidget(QWidget):
         if visible_map_rect.width() <= 0.0 or visible_map_rect.height() <= 0.0:
             visible_map_rect = full_map_rect
 
+        area = self._player_map_area(frame.size())
+        dest_rect = QRectF(area)
         if preserve_aspect:
-            fit_scale = min(
-                float(target_w) / visible_map_rect.width(),
-                float(target_h) / visible_map_rect.height(),
-            )
-            draw_w = visible_map_rect.width() * fit_scale
-            draw_h = visible_map_rect.height() * fit_scale
-            dest_rect = QRectF(
-                (float(target_w) - draw_w) / 2.0,
-                (float(target_h) - draw_h) / 2.0,
-                draw_w,
-                draw_h,
-            )
-        else:
-            dest_rect = QRectF(0.0, 0.0, float(target_w), float(target_h))
+            fit_scale = min(area.width() / visible_map_rect.width(), area.height() / visible_map_rect.height())
+            dest_rect.setSize(visible_map_rect.size() * fit_scale)
+            dest_rect.moveCenter(area.center())
         if dest_rect.width() <= 0.0 or dest_rect.height() <= 0.0:
             return frame
 
@@ -3540,7 +3657,7 @@ class BattleMapWidget(QWidget):
         painter.translate(dest_rect.left(), dest_rect.top())
         painter.scale(scale_x, scale_y)
         painter.translate(-visible_left, -visible_top)
-        self._draw_difficult_terrain_squares(painter)
+        self._draw_difficult_terrain_squares(painter, visible_map_rect=visible_map_rect)
         painter.restore()
 
         if self.show_grid and self.grid_size_px > 0:
@@ -3564,7 +3681,12 @@ class BattleMapWidget(QWidget):
         painter.translate(dest_rect.left(), dest_rect.top())
         painter.scale(scale_x, scale_y)
         painter.translate(-visible_left, -visible_top)
-        self._draw_fog_squares_for_mode(painter, FOG_MODE_HIDE_TOKEN, 118)
+        self._draw_fog_squares_for_mode(
+            painter,
+            FOG_MODE_HIDE_TOKEN,
+            118,
+            visible_map_rect=visible_map_rect,
+        )
         painter.restore()
 
         mover_index = self.move_origin_token_index
@@ -3637,10 +3759,17 @@ class BattleMapWidget(QWidget):
         painter.translate(dest_rect.left(), dest_rect.top())
         painter.scale(scale_x, scale_y)
         painter.translate(-visible_left, -visible_top)
-        self._draw_fog_squares_for_mode(painter, FOG_MODE_ALL, 255)
+        self._draw_fog_squares_for_mode(
+            painter,
+            FOG_MODE_ALL,
+            255,
+            visible_map_rect=visible_map_rect,
+        )
         painter.restore()
 
         painter.restore()
+        if area.top():
+            self._draw_player_rulers(painter, area, visible_map_rect, dest_rect, scale_x, scale_y)
         painter.end()
         return frame
 
@@ -3765,8 +3894,9 @@ class BattleMapWidget(QWidget):
 
         map_w = float(self._map_pixmap.width())
         map_h = float(self._map_pixmap.height())
-        desired_view_w = float(target_w) / self._zoom_level
-        desired_view_h = float(target_h) / self._zoom_level
+        area = self._player_map_area(target_size)
+        desired_view_w = area.width() / self._zoom_level
+        desired_view_h = area.height() / self._zoom_level
         if desired_view_w >= map_w or desired_view_h >= map_h:
             return self.render_player_cinematic_frame(
                 target_size,
@@ -3825,8 +3955,9 @@ class BattleMapWidget(QWidget):
 
         map_w = float(self._map_pixmap.width())
         map_h = float(self._map_pixmap.height())
-        desired_view_w = float(target_w) / self._zoom_level
-        desired_view_h = float(target_h) / self._zoom_level
+        area = self._player_map_area(target_size)
+        desired_view_w = area.width() / self._zoom_level
+        desired_view_h = area.height() / self._zoom_level
         if desired_view_w >= map_w or desired_view_h >= map_h:
             return self.render_player_cinematic_frame(
                 target_size,
@@ -7792,6 +7923,24 @@ class BattleMapWidget(QWidget):
             f"{token_name} rotates to {logged_width}x{logged_height} at {chosen_anchor}."
         )
 
+    def _build_blocked_movement_cells(
+        self,
+        ignore_token_index: Optional[int] = None,
+        ignore_player_hidden_tokens: bool = False,
+    ) -> set[tuple[int, int]]:
+        blocked: set[tuple[int, int]] = set()
+        for idx, token in enumerate(self.tokens_on_map):
+            if idx == ignore_token_index or not isinstance(token, dict):
+                continue
+            if ignore_player_hidden_tokens and self._token_concealed_from_players(token):
+                continue
+            blocked.update(self._get_token_occupied_cells(token))
+        if ignore_player_hidden_tokens and self.fog_squares:
+            for cell, fog in self.fog_squares.items():
+                if isinstance(fog, dict):
+                    blocked.add(cell)
+        return blocked
+
     def _calculate_all_valid_move_anchors(
         self,
         moving_token_index: int,
@@ -7803,18 +7952,46 @@ class BattleMapWidget(QWidget):
         if not (0 <= moving_token_index < len(self.tokens_on_map)):
             return reachable
         mover_width, mover_height = self._get_token_footprint(self.tokens_on_map[moving_token_index])
+        grid_size = float(self.grid_size_px)
+        offset_x = self.grid_offset_x
+        offset_y = self.grid_offset_y
+        map_w = float(self._map_pixmap.width())
+        map_h = float(self._map_pixmap.height())
+        span_w = float(mover_width) * grid_size
+        span_h = float(mover_height) * grid_size
+        blocked_cells = self._build_blocked_movement_cells(
+            ignore_token_index=moving_token_index,
+            ignore_player_hidden_tokens=ignore_player_hidden_tokens,
+        )
         max_anchor_x = int(self._map_pixmap.width() // self.grid_size_px) + 1
         max_anchor_y = int(self._map_pixmap.height() // self.grid_size_px) + 1
+        if mover_width == 1 and mover_height == 1:
+            for gx in range(-1, max_anchor_x + 1):
+                left = float(gx) * grid_size + offset_x
+                if left < 0 or left + span_w > map_w:
+                    continue
+                for gy in range(-1, max_anchor_y + 1):
+                    top = float(gy) * grid_size + offset_y
+                    if top < 0 or top + span_h > map_h:
+                        continue
+                    pos = (gx, gy)
+                    if pos not in blocked_cells:
+                        reachable.add(pos)
+            return reachable
+
         for gx in range(-1, max_anchor_x + 1):
+            left = float(gx) * grid_size + offset_x
+            if left < 0 or left + span_w > map_w:
+                continue
             for gy in range(-1, max_anchor_y + 1):
-                can_place, _reason = self._validate_token_anchor_position(
-                    (gx, gy),
-                    mover_width,
-                    mover_height,
-                    ignore_token_index=moving_token_index,
-                    ignore_player_hidden_tokens=ignore_player_hidden_tokens,
-                )
-                if can_place:
+                top = float(gy) * grid_size + offset_y
+                if top < 0 or top + span_h > map_h:
+                    continue
+                if all(
+                    (gx + ox, gy + oy) not in blocked_cells
+                    for ox in range(mover_width)
+                    for oy in range(mover_height)
+                ):
                     reachable.add((gx, gy))
         return reachable
 
@@ -7825,38 +8002,95 @@ class BattleMapWidget(QWidget):
         moving_token_index: Optional[int] = None,
         ignore_player_hidden_tokens: bool = False,
     ) -> set[tuple[int, int]]:
-        reachable = set(); 
-        if speed_ft <= 0 or self.grid_size_px <= 0: return reachable 
+        reachable: set[tuple[int, int]] = set()
+        if speed_ft <= 0 or self.grid_size_px <= 0:
+            return reachable
         max_distance_sq = speed_ft // FEET_PER_GRID_SQUARE
-        if max_distance_sq <= 0: reachable.add(start_grid_pos); return reachable
+        if max_distance_sq <= 0:
+            reachable.add(start_grid_pos)
+            return reachable
         mover_width = DEFAULT_TOKEN_FOOTPRINT_WIDTH
         mover_height = DEFAULT_TOKEN_FOOTPRINT_HEIGHT
         if moving_token_index is not None and 0 <= moving_token_index < len(self.tokens_on_map):
             mover_width, mover_height = self._get_token_footprint(self.tokens_on_map[moving_token_index])
+
+        has_map_bounds = bool(self._map_pixmap and not self._map_pixmap.isNull())
+        grid_size = float(self.grid_size_px)
+        offset_x = self.grid_offset_x
+        offset_y = self.grid_offset_y
+        map_w = float(self._map_pixmap.width()) if has_map_bounds else 0.0
+        map_h = float(self._map_pixmap.height()) if has_map_bounds else 0.0
+        span_w = float(mover_width) * grid_size
+        span_h = float(mover_height) * grid_size
+        blocked_cells = self._build_blocked_movement_cells(
+            ignore_token_index=moving_token_index,
+            ignore_player_hidden_tokens=ignore_player_hidden_tokens,
+        )
+        terrain_cells = self.difficult_terrain_squares
+        is_unit_footprint = mover_width == 1 and mover_height == 1
+
         start_x, start_y = start_grid_pos
-        queue = deque([(start_x, start_y, 0)]); visited = {start_grid_pos: 0}; reachable.add(start_grid_pos) 
+        queue = deque([(start_x, start_y, 0)])
+        visited = {start_grid_pos: 0}
+        reachable.add(start_grid_pos)
         while queue:
             cx, cy, cdist = queue.popleft()
-            if cdist >= max_distance_sq: continue
-            for dx in [-1, 0, 1]:
-                for dy in [-1, 0, 1]:
-                    if dx == 0 and dy == 0: continue 
-                    nx, ny = cx + dx, cy + dy; npos = (nx, ny)
-                    ndist = cdist + self._movement_step_cost_squares(npos, mover_width, mover_height)
-                    if ndist <= max_distance_sq:
-                        can_place, _reason = self._validate_token_anchor_position(
-                            npos,
-                            mover_width,
-                            mover_height,
-                            ignore_token_index=moving_token_index,
-                            ignore_player_hidden_tokens=ignore_player_hidden_tokens,
+            if cdist >= max_distance_sq:
+                continue
+            for dx in (-1, 0, 1):
+                nx = cx + dx
+                if has_map_bounds:
+                    left = float(nx) * grid_size + offset_x
+                    if left < 0 or left + span_w > map_w:
+                        continue
+                for dy in (-1, 0, 1):
+                    if dx == 0 and dy == 0:
+                        continue
+                    ny = cy + dy
+                    if has_map_bounds:
+                        top = float(ny) * grid_size + offset_y
+                        if top < 0 or top + span_h > map_h:
+                            continue
+                    npos = (nx, ny)
+                    if is_unit_footprint:
+                        step_cost = 2 if (terrain_cells and npos in terrain_cells) else 1
+                    else:
+                        step_cost = (
+                            2
+                            if (
+                                terrain_cells
+                                and any(
+                                    (nx + ox, ny + oy) in terrain_cells
+                                    for ox in range(mover_width)
+                                    for oy in range(mover_height)
+                                )
+                            )
+                            else 1
                         )
-                        if can_place and (npos not in visited or ndist < visited[npos]):
-                            visited[npos] = ndist; reachable.add(npos); queue.append((nx, ny, ndist)) 
+                    ndist = cdist + step_cost
+                    if ndist > max_distance_sq:
+                        continue
+                    prev_dist = visited.get(npos)
+                    if prev_dist is not None and ndist >= prev_dist:
+                        continue
+                    if is_unit_footprint:
+                        if npos in blocked_cells:
+                            continue
+                    elif any(
+                        (nx + ox, ny + oy) in blocked_cells
+                        for ox in range(mover_width)
+                        for oy in range(mover_height)
+                    ):
+                        continue
+                    visited[npos] = ndist
+                    reachable.add(npos)
+                    queue.append((nx, ny, ndist))
         return reachable
 
     def _heuristic(self, a: tuple[int, int], b: tuple[int, int]) -> int:
-        (x1, y1) = a; (x2, y2) = b; return abs(x1 - x2) + abs(y1 - y2)
+        (x1, y1) = a
+        (x2, y2) = b
+        return max(abs(x1 - x2), abs(y1 - y2))
 
     def _find_path(self, start_grid_pos: tuple[int, int], end_grid_pos: tuple[int, int], allowed_squares: set) -> list[tuple[int, int]]:
         if start_grid_pos == end_grid_pos: return [start_grid_pos]
@@ -7865,27 +8099,45 @@ class BattleMapWidget(QWidget):
         footprint_h = DEFAULT_TOKEN_FOOTPRINT_HEIGHT
         if self.move_origin_token_index is not None and 0 <= self.move_origin_token_index < len(self.tokens_on_map):
             footprint_w, footprint_h = self._get_token_footprint(self.tokens_on_map[self.move_origin_token_index])
-        frontier = [(0 + self._heuristic(start_grid_pos, end_grid_pos), 0, start_grid_pos)]; heapq.heapify(frontier) 
-        came_from = {start_grid_pos: None}; cost_so_far = {start_grid_pos: 0}; path_found = False
+
+        def tie_break(pos: tuple[int, int]) -> int:
+            return abs(pos[0] - end_grid_pos[0]) + abs(pos[1] - end_grid_pos[1])
+
+        frontier = [
+            (self._heuristic(start_grid_pos, end_grid_pos), tie_break(start_grid_pos), 0, start_grid_pos)
+        ]
+        heapq.heapify(frontier)
+        came_from = {start_grid_pos: None}
+        cost_so_far = {start_grid_pos: 0}
+        path_found = False
         while frontier:
-            current_f, current_g, current_pos = heapq.heappop(frontier)
-            if current_g > cost_so_far.get(current_pos, float('inf')): continue
-            if current_pos == end_grid_pos: path_found = True; break
+            current_f, _current_tie, current_g, current_pos = heapq.heappop(frontier)
+            if current_g > cost_so_far.get(current_pos, float('inf')):
+                continue
+            if current_pos == end_grid_pos:
+                path_found = True
+                break
             cx, cy = current_pos
-            for dx in [-1, 0, 1]:
-                for dy in [-1, 0, 1]:
-                    if dx == 0 and dy == 0: continue 
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    if dx == 0 and dy == 0:
+                        continue
                     neighbor_pos = (cx + dx, cy + dy)
                     if neighbor_pos in allowed_squares:
                         new_cost = current_g + self._movement_step_cost_squares(neighbor_pos, footprint_w, footprint_h)
                         if neighbor_pos not in cost_so_far or new_cost < cost_so_far[neighbor_pos]:
-                            cost_so_far[neighbor_pos] = new_cost; h_cost = self._heuristic(neighbor_pos, end_grid_pos)
-                            f_cost = new_cost + h_cost; heapq.heappush(frontier, (f_cost, new_cost, neighbor_pos)); came_from[neighbor_pos] = current_pos 
+                            cost_so_far[neighbor_pos] = new_cost
+                            h_cost = self._heuristic(neighbor_pos, end_grid_pos)
+                            f_cost = new_cost + h_cost
+                            heapq.heappush(frontier, (f_cost, tie_break(neighbor_pos), new_cost, neighbor_pos))
+                            came_from[neighbor_pos] = current_pos
         path = []
         if path_found:
             step = end_grid_pos
-            while step is not None: path.append(step); step = came_from.get(step) 
-            path.reverse() 
+            while step is not None:
+                path.append(step)
+                step = came_from.get(step)
+            path.reverse()
         return path
 
     def _start_move_animation(self, token_index: int, path: list[tuple[int, int]]):

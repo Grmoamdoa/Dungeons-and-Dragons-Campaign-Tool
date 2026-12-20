@@ -66,7 +66,12 @@ from .token_footprint_utils import (
     get_footprint_dimensions,
     normalize_visual_fit_mode,
 )
-from core.project_io import LATEST_PROJECT_VERSION, load_project_file, save_project_package
+from core.project_io import (
+    LATEST_PROJECT_VERSION,
+    PackageSizeLimitError,
+    load_project_file,
+    save_project_package,
+)
 
 from .theme.campaign_title import CampaignTitle, campaign_name
 from .theme.textures import reduced_decoration
@@ -90,6 +95,8 @@ CURRENT_PROJECT_VERSION = LATEST_PROJECT_VERSION
 MOVEMENT_COUNT_SETTINGS_KEY = "encounter/movement_count_mode"
 MOVEMENT_COUNT_MODE_DEFAULT = "5e_simple"
 MOVEMENT_COUNT_MODES = {"5e_simple", "orthogonal", "dmg_alternating"}
+PLAYER_VIEW_WINDOWED_SETTINGS_KEY = "presentation/player_view_windowed"
+PLAYER_BATTLE_SHOW_COORDS_SETTINGS_KEY = "presentation/player_battle_show_coords"
 REDUCED_DECORATION_SETTINGS_KEY = "appearance/reduced_decoration"
 
 try:
@@ -833,6 +840,20 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.reduced_decoration_action)
         self._register_hotkey_action("view.reduced_decoration", "View", self.reduced_decoration_action)
         view_menu.addSeparator()
+        self.player_view_windowed_action = QAction("Player View: Windowed Mode (Screen Share)", self)
+        self.player_battle_show_coords_action = QAction("Player Battle: Show Grid Coordinates", self)
+        for action, key, action_id, handler in (
+            (self.player_view_windowed_action, PLAYER_VIEW_WINDOWED_SETTINGS_KEY,
+             "view.player_view_windowed", self._set_player_windowed),
+            (self.player_battle_show_coords_action, PLAYER_BATTLE_SHOW_COORDS_SETTINGS_KEY,
+             "view.player_battle_show_coords", self._set_player_coordinates),
+        ):
+            action.setCheckable(True)
+            action.setChecked(self._hotkey_settings.value(key, False, type=bool))
+            self._connect_safe(action.toggled, handler, handler.__name__)
+            view_menu.addAction(action)
+            self._register_hotkey_action(action_id, "View", action)
+
         self.player_battle_follow_dm_stage_action = QAction("Player Battle: Follow DM Stage", self)
         self.player_battle_follow_dm_stage_action.setCheckable(True)
         self.player_battle_follow_dm_stage_action.setChecked(self.player_battle_follow_dm_stage)
@@ -961,6 +982,7 @@ class MainWindow(QMainWindow):
             token_profiles_ref=self.token_profiles,
             token_asset_path_supplier=(self.asset_bin.get_token_asset_paths if self.asset_bin else None),
         )
+        self.battle_map_widget.set_player_grid_coords_visible(self.player_battle_show_coords_action.isChecked())
         self.battle_map_widget.set_movement_count_mode(self._movement_count_mode)
         self.show_grid_coords_action.toggled.connect(self.battle_map_widget._set_grid_coordinate_labels_visible)
         self.live_workspace = LiveBattleWorkspace(
@@ -1249,16 +1271,34 @@ class MainWindow(QMainWindow):
         self.full_manual_action.setChecked(bool(enabled))
         self.full_manual_action.blockSignals(False)
 
+    def _set_player_coordinates(self, enabled: bool):
+        self._hotkey_settings.setValue(PLAYER_BATTLE_SHOW_COORDS_SETTINGS_KEY, enabled)
+        self.battle_map_widget.set_player_grid_coords_visible(enabled)
+        self._refresh_player_view_for_current_mode()
+
+    def _set_player_windowed(self, enabled: bool):
+        self._hotkey_settings.setValue(PLAYER_VIEW_WINDOWED_SETTINGS_KEY, enabled)
+        if self.is_presentation_session_active:
+            self._show_player_window()
+            self._refresh_player_view_for_current_mode()
+
+    def _show_player_window(self):
+        window = self.player_view_window
+        screen = self._preferred_player_screen()
+        if screen:
+            window.setScreen(screen)
+        if self.player_view_windowed_action.isChecked():
+            window.show_windowed(screen)
+        else:
+            if screen:
+                window.setGeometry(screen.geometry())
+            window.showFullScreen()
+
     def _enter_presentation_session(self):
         if self.player_view_window is None:
             self.player_view_window = PlayerViewWindow()
-
-        target_screen = self._preferred_player_screen()
-        self.player_view_window.show()
-        if target_screen and self.player_view_window.windowHandle():
-            self.player_view_window.windowHandle().setScreen(target_screen)
-            self.player_view_window.setGeometry(target_screen.geometry())
-        self.player_view_window.showFullScreen()
+        self.player_view_window.installEventFilter(self)
+        self._show_player_window()
 
         self.is_presentation_session_active = True
         if self.toggle_presentation_action:
@@ -1281,6 +1321,7 @@ class MainWindow(QMainWindow):
         if self.toggle_presentation_action:
             self.toggle_presentation_action.setText("Start Presentation Session")
         if self.player_view_window:
+            self.player_view_window.clear_display()
             self.player_view_window.hide()
         self._update_editing_controls_for_mode()
         return True
@@ -2117,9 +2158,26 @@ class MainWindow(QMainWindow):
             self.player_battle_refresh_debounce_timer.start()
 
     def eventFilter(self, watched, event):
-        if watched is self.player_view_window and event.type() == QEvent.Type.Hide:
-            self.live_workspace.miniature.show_frame(None, "Presentation inactive")
-            self.player_view_window.clear_display()
+        if watched is self.player_view_window:
+            event_type = event.type()
+            if event_type == QEvent.Type.Close:
+                if (self.is_presentation_session_active
+                        and self.player_view_windowed_action.isChecked()
+                        and not self._closing_for_update):
+                    if not self._exit_presentation_session():
+                        event.ignore()
+                        return True
+                else:
+                    self.live_workspace.miniature.show_frame(None, "Presentation inactive")
+                    self.player_view_window.clear_display()
+            elif event_type == QEvent.Type.Hide and not self.is_presentation_session_active:
+                self.live_workspace.miniature.show_frame(None, "Presentation inactive")
+                self.player_view_window.clear_display()
+            elif (event_type == QEvent.Type.Show
+                  and self.is_presentation_session_active
+                  and self.stacked_widget
+                  and self.stacked_widget.currentIndex() == BATTLE_MAP_VIEW_INDEX):
+                self._request_player_battle_snapshot_refresh()
         return super().eventFilter(watched, event)
 
     def _sync_player_battle_snapshot(self):
@@ -3284,7 +3342,21 @@ class MainWindow(QMainWindow):
             new_loaded_temp_dir = None
             load_committed = False
             try:
-                loaded_project = load_project_file(fileName)
+                try:
+                    loaded_project = load_project_file(fileName)
+                except PackageSizeLimitError as exc:
+                    confirm = QMessageBox.warning(
+                        self,
+                        "Large Campaign Package",
+                        f"{exc}\n\n"
+                        "If this is a trusted campaign saved with an earlier version or "
+                        "containing unusually large media files, do you want to open it anyway?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No,
+                    )
+                    if confirm != QMessageBox.StandardButton.Yes:
+                        return
+                    loaded_project = load_project_file(fileName, enforce_size_limits=False)
                 project_data = loaded_project.project_data
                 new_loaded_temp_dir = loaded_project.extracted_dir
                 if not isinstance(project_data, dict):

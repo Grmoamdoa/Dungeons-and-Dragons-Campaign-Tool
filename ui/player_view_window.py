@@ -3,13 +3,13 @@ from __future__ import annotations
 import os
 from typing import Union
 
-from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtCore import QMargins, QSize, Qt
 from PyQt6.QtGui import QPixmap
-from PyQt6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 
 class PlayerViewWindow(QWidget):
-    """Fullscreen player-facing output window used in presentation sessions."""
+    """Player-facing output window used in presentation sessions."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -29,6 +29,22 @@ class PlayerViewWindow(QWidget):
         self.display_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.display_label.setStyleSheet("color: white; font-size: 22px; background-color: black;")
         layout.addWidget(self.display_label)
+
+    def show_windowed(self, screen) -> None:
+        self.showNormal()
+        target_screen = screen or self.screen() or QApplication.primaryScreen()
+        if target_screen is None:
+            self.resize(1280, 720)
+            return
+        available = target_screen.availableGeometry()
+        handle = self.windowHandle()
+        margins = handle.frameMargins() if handle is not None else QMargins()
+        client = available.marginsRemoved(margins)
+        units = max(1, min(80, client.width() // 16, client.height() // 9))
+        geometry = self.geometry()
+        geometry.setSize(QSize(16 * units, 9 * units))
+        geometry.moveCenter(client.center())
+        self.setGeometry(geometry)
 
     def clear_display(self, message: str = "Waiting for presentation...") -> None:
         self._current_pixmap = None

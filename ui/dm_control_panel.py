@@ -125,6 +125,13 @@ class MiniTimelinePreview(QWidget):
                 )
         self.update()
 
+    def set_playhead_time(self, playhead_time: float):
+        clamped = max(0.0, float(playhead_time))
+        if abs(clamped - self._playhead_time) < 1e-6:
+            return
+        self._playhead_time = clamped
+        self.update()
+
     def set_interaction_mode(self, mode: str):
         if mode not in {"move_clips", "draw_skip_range"}:
             mode = "move_clips"
@@ -648,6 +655,7 @@ class _SessionTokenDelegate(QStyledItemDelegate):
 class DMControlPanelDialog(QDialog):
     battleTokensReflected = pyqtSignal()
     sessionControlsReflected = pyqtSignal()
+    playheadTimeReflected = pyqtSignal(float)
 
     runtimeStateChanged = pyqtSignal(dict)
     applyClipChangesRequested = pyqtSignal()
@@ -1297,8 +1305,12 @@ class DMControlPanelDialog(QDialog):
         )
 
     def set_playhead_time(self, time_seconds: float):
-        self._playhead_time = max(0.0, time_seconds)
-        self._refresh_mini_timeline()
+        clamped = max(0.0, float(time_seconds))
+        if abs(clamped - self._playhead_time) < 1e-6:
+            return
+        self._playhead_time = clamped
+        self.mini_timeline.set_playhead_time(clamped)
+        self.playheadTimeReflected.emit(clamped)
 
     def set_clip_snapshot(self, clip_snapshots: list[dict[str, Any]]):
         self._clip_snapshots = list(clip_snapshots)
@@ -2695,6 +2707,7 @@ class LiveBattleWorkspace(QWidget):
         self._panel = panel
         panel.battleTokensReflected.connect(self.refresh_tokens)
         panel.sessionControlsReflected.connect(self.refresh_session)
+        panel.playheadTimeReflected.connect(self.mini_timeline.set_playhead_time)
         self.token_list.tokenSelectionCommitted.connect(panel._handle_battle_token_selection_committed)
         self.token_list.tokenSelectionCommitted.connect(self._show_actions)
         self.battle.tokenSelectionChanged.connect(panel.reflect_map_token_selection)

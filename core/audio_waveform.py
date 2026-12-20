@@ -10,6 +10,7 @@ from math import isfinite, pi, sin
 import os
 import stat
 from struct import Struct, error as StructError
+import sys
 from threading import Condition, Event, Lock, Thread
 import wave
 
@@ -118,6 +119,13 @@ def _file_key(path: str | None) -> _FileKey | None:
     return None
 
 
+def _chunk_bin_range(frame_offset: int, chunk_end: int, total_frames: int, bins: int) -> tuple[int, int]:
+    """Return inclusive bin indices whose frame partitions intersect [frame_offset, chunk_end)."""
+    start_bin = max(0, ((frame_offset + 1) * bins - 1) // total_frames)
+    end_bin = min(bins - 1, (chunk_end * bins - 1) // total_frames)
+    return start_bin, end_bin
+
+
 def _accumulate_chunk_numpy(chunk_bytes, frame_offset, total_frames, bins, peaks, channels, width, sample_format, byte_order):
     frame_size = channels * width
     chunk_frames = len(chunk_bytes) // frame_size
@@ -143,8 +151,7 @@ def _accumulate_chunk_numpy(chunk_bytes, frame_offset, total_frames, bins, peaks
             frame_mag = np.abs(samples.astype(np.int64)).max(axis=1)
 
     chunk_end = frame_offset + chunk_frames
-    start_bin = (frame_offset * bins) // total_frames
-    end_bin = min(bins - 1, ((chunk_end - 1) * bins) // total_frames)
+    start_bin, end_bin = _chunk_bin_range(frame_offset, chunk_end, total_frames, bins)
     for b in range(start_bin, end_bin + 1):
         b_start = max(frame_offset, (b * total_frames) // bins) - frame_offset
         b_end = min(chunk_end, ((b + 1) * total_frames) // bins) - frame_offset
@@ -160,6 +167,32 @@ def _accumulate_chunk_stdlib(chunk_bytes, frame_offset, total_frames, bins, peak
     chunk_frames = len(chunk_bytes) // frame_size
     if not chunk_frames:
         return
+    chunk_end = frame_offset + chunk_frames
+    start_bin, end_bin = _chunk_bin_range(frame_offset, chunk_end, total_frames, bins)
+
+    is_native_int16 = (
+        width == 2
+        and sample_format == "i"
+        and (
+            byte_order in ("=", "@")
+            or (byte_order == "<" and sys.byteorder == "little")
+            or (byte_order == ">" and sys.byteorder == "big")
+        )
+    )
+    if is_native_int16:
+        pcm = memoryview(chunk_bytes)[:chunk_frames * frame_size].cast("h")
+        for b in range(start_bin, end_bin + 1):
+            b_start = max(frame_offset, (b * total_frames) // bins) - frame_offset
+            b_end = min(chunk_end, ((b + 1) * total_frames) // bins) - frame_offset
+            if b_end > b_start:
+                bin_slice = pcm[b_start * channels:b_end * channels]
+                hi = max(bin_slice)
+                lo = min(bin_slice)
+                mag = float(hi if hi >= -lo else -lo)
+                if mag > peaks[b]:
+                    peaks[b] = mag
+        return
+
     midpoint = (1 << (width * 8 - 1)) if sample_format == "u" else 0
     type_codes = {1: "b", 2: "h", 4: "i"}
     if width == 3:
@@ -180,9 +213,6 @@ def _accumulate_chunk_stdlib(chunk_bytes, frame_offset, total_frames, bins, peak
         def magnitude(offset):
             return max(abs(sample - midpoint) for sample in unpack(chunk_bytes, offset))
 
-    chunk_end = frame_offset + chunk_frames
-    start_bin = (frame_offset * bins) // total_frames
-    end_bin = min(bins - 1, ((chunk_end - 1) * bins) // total_frames)
     for b in range(start_bin, end_bin + 1):
         b_start = max(frame_offset, (b * total_frames) // bins) - frame_offset
         b_end = min(chunk_end, ((b + 1) * total_frames) // bins) - frame_offset

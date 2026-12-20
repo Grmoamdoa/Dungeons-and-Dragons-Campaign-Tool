@@ -1012,9 +1012,14 @@ class TimelineEditorWidget(QWidget):
                 merged_ranges.append(item)
         return merged_ranges
 
-    def _apply_skip_ranges_to_time(self, base_time: float) -> float:
+    def _apply_skip_ranges_to_time(
+        self,
+        base_time: float,
+        merged_ranges: list[dict[str, float]] | None = None,
+    ) -> float:
         resolved_time = max(0.0, base_time)
-        merged_ranges = self._merged_skip_ranges()
+        if merged_ranges is None:
+            merged_ranges = self._merged_skip_ranges()
         moved = True
         while moved:
             moved = False
@@ -1025,17 +1030,55 @@ class TimelineEditorWidget(QWidget):
                     break
         return resolved_time
 
+    def _stop_timeline_audio(self, *, stop_if_busy_untracked: bool = False) -> bool:
+        timeline_owns_audio = bool(self._active_audio_clip_uid or self._audio_paused_by_timeline)
+        stopped = False
+        if pygame.mixer.get_init() and (
+            timeline_owns_audio or (stop_if_busy_untracked and pygame.mixer.music.get_busy())
+        ):
+            try:
+                pygame.mixer.music.stop()
+            except pygame.error:
+                pass
+            stopped = True
+        self._audio_paused_by_timeline = False
+        self._active_audio_clip_uid = None
+        if stopped:
+            self.audioClipEnded.emit()
+        return stopped
+
     def _sync_live_audio_volume_if_needed(self):
-        if not pygame.mixer.get_init():
-            return
-        if not pygame.mixer.music.get_busy():
-            return
         if not self._active_audio_clip_uid:
             return
-        active_clip = self.get_clip_by_id(self._active_audio_clip_uid)
-        if not isinstance(active_clip, dict):
+        if not pygame.mixer.get_init():
             return
-        pygame.mixer.music.set_volume(self._effective_audio_volume(active_clip))
+        active_uid = self._active_audio_clip_uid
+        active_clip = self.get_clip_by_id(active_uid)
+        if not isinstance(active_clip, dict) or not self._is_clip_effectively_visible(active_clip):
+            self._stop_timeline_audio()
+            self.activated_during_play.discard(active_uid)
+            return
+        start_time = self._effective_clip_start(active_clip)
+        end_time = start_time + self._effective_clip_duration(active_clip)
+        if not (start_time - 1e-5 <= self.current_time_seconds < end_time - 1e-5):
+            self._stop_timeline_audio()
+            self.activated_during_play.discard(active_uid)
+            return
+        if pygame.mixer.music.get_busy() or self._audio_paused_by_timeline:
+            try:
+                pygame.mixer.music.set_volume(self._effective_audio_volume(active_clip))
+            except pygame.error:
+                pass
+
+    def _reconcile_activated_clips_after_runtime_change(self) -> None:
+        if not self.activated_during_play:
+            return
+        for entry in self._effective_clip_entries():
+            uid = entry["clip_uid"]
+            if uid not in self.activated_during_play or uid in self._completed_battle_uids:
+                continue
+            if not entry["is_visible"] or self.current_time_seconds < entry["start_time"] - 1e-5:
+                self.activated_during_play.discard(uid)
 
     def set_dm_runtime_state(self, state: dict) -> None:
         normalized_state = self._normalize_dm_runtime_state(state if isinstance(state, dict) else {})
@@ -1046,6 +1089,7 @@ class TimelineEditorWidget(QWidget):
         self.dmRuntimeChanged.emit()
         self._trigger_image_preview_at_current_time()
         self._sync_live_audio_volume_if_needed()
+        self._reconcile_activated_clips_after_runtime_change()
 
     def get_dm_runtime_state(self) -> dict:
         return copy.deepcopy(self._dm_runtime_state)
@@ -1059,6 +1103,7 @@ class TimelineEditorWidget(QWidget):
         self.dmRuntimeChanged.emit()
         self._trigger_image_preview_at_current_time()
         self._sync_live_audio_volume_if_needed()
+        self._reconcile_activated_clips_after_runtime_change()
 
     def has_dm_runtime_overrides(self) -> bool:
         return bool(self._dm_runtime_state["clip_overrides"] or self._dm_runtime_state["skip_ranges"])
@@ -1317,11 +1362,7 @@ class TimelineEditorWidget(QWidget):
         except Exception as e: print(f"Unexpected error parsing time string '{time_str}': {e}"); traceback.print_exc(); return None
 
     def _reset_playback_seek_state(self):
-        if pygame.mixer.get_init() and pygame.mixer.music.get_busy():
-            pygame.mixer.music.stop()
-            self.audioClipEnded.emit()
-        self._audio_paused_by_timeline = False
-        self._active_audio_clip_uid = None
+        self._stop_timeline_audio(stop_if_busy_untracked=False)
         self.activated_during_play.clear()
         self.just_finished_battle_clip_uid = None
         self._completed_battle_time = None
@@ -1632,11 +1673,19 @@ class TimelineEditorWidget(QWidget):
         else:
             self._completed_battle_time = None
             self._completed_battle_uids.clear()
-        self.current_time_seconds = self._apply_skip_ranges_to_time(self.current_time_seconds)
+        skip_ranges = self._merged_skip_ranges()
+        effective_entries = self._effective_clip_entries()
+        self.current_time_seconds = self._apply_skip_ranges_to_time(
+            self.current_time_seconds,
+            merged_ranges=skip_ranges,
+        )
         self.playbackStarted.emit()
         self._ensure_time_visible(self.current_time_seconds)
         self.set_playhead_position(self.current_time_seconds)
-        self._check_and_trigger_clips_at_current_time() 
+        self._check_and_trigger_clips_at_current_time(
+            effective_entries=effective_entries,
+            skip_ranges=skip_ranges,
+        )
 
     @pyqtSlot()
     def pause_playback(self):
@@ -1670,22 +1719,48 @@ class TimelineEditorWidget(QWidget):
         self.is_paused = False
         self.last_playback_update_time = time.monotonic()
         self.playback_timer.start()
-        self.current_time_seconds = self._apply_skip_ranges_to_time(self.current_time_seconds)
+        previous_time = self.current_time_seconds
+        skip_ranges = self._merged_skip_ranges()
+        effective_entries = self._effective_clip_entries()
+        self.current_time_seconds = self._apply_skip_ranges_to_time(
+            previous_time,
+            merged_ranges=skip_ranges,
+        )
+        skip_jumped = abs(self.current_time_seconds - previous_time) > 1e-5
         self.playbackStarted.emit()
         self._ensure_time_visible(self.current_time_seconds)
         self.set_playhead_position(self.current_time_seconds)
-        if (
-            self._audio_paused_by_timeline
-            and pygame.mixer.get_init()
-            and self._active_audio_clip_uid
-            and pygame.mixer.music.get_busy()
+        if self._trigger_crossed_battle(
+            effective_entries=effective_entries,
+            skip_ranges=skip_ranges,
         ):
-            try:
-                pygame.mixer.music.unpause()
-            except pygame.error:
-                pass
-        self._audio_paused_by_timeline = False
-        self._check_and_trigger_clips_at_current_time()
+            return
+        if self._audio_paused_by_timeline and self._active_audio_clip_uid:
+            active_uid = self._active_audio_clip_uid
+            active_entry = next(
+                (entry for entry in effective_entries if entry["clip_uid"] == active_uid),
+                None,
+            )
+            still_in_range = (
+                active_entry is not None
+                and active_entry["track_type"] == "Audio"
+                and active_entry["is_visible"]
+                and active_entry["start_time"] - 1e-5 <= self.current_time_seconds < active_entry["end_time"] - 1e-5
+            )
+            if still_in_range and not skip_jumped and pygame.mixer.get_init():
+                try:
+                    pygame.mixer.music.set_volume(active_entry["audio_volume"])
+                    pygame.mixer.music.unpause()
+                except pygame.error:
+                    pass
+                self._audio_paused_by_timeline = False
+            else:
+                self._stop_timeline_audio()
+                if still_in_range and skip_jumped:
+                    self.activated_during_play.discard(active_uid)
+        else:
+            self._audio_paused_by_timeline = False
+        self._update_playback_media(effective_entries=effective_entries)
 
     # Both kwargs are intentionally used by MainWindow battle transitions:
     # paused-entry paths call stop_playback(reset_time=False, clear_activated_clips=False).
@@ -1696,10 +1771,7 @@ class TimelineEditorWidget(QWidget):
         self.is_playing = False
         self.is_paused = False
         self.playback_timer.stop()
-        if pygame.mixer.get_init() and pygame.mixer.music.get_busy():
-            pygame.mixer.music.stop(); self.audioClipEnded.emit()
-        self._audio_paused_by_timeline = False
-        self._active_audio_clip_uid = None
+        self._stop_timeline_audio(stop_if_busy_untracked=True)
         self.imageClipEnded.emit()
         if reset_time:
             self.current_time_seconds = 0.0
@@ -1718,9 +1790,17 @@ class TimelineEditorWidget(QWidget):
     def handle_manual_stop(self):
         self._is_continuous_play_mode = False; self.stop_playback(reset_time=True)
 
-    def _trigger_crossed_battle(self, previous_time: float | None = None) -> bool:
-        skip_ranges = self._merged_skip_ranges()
-        for entry in self._effective_clip_entries():
+    def _trigger_crossed_battle(
+        self,
+        previous_time: float | None = None,
+        effective_entries: list[dict[str, Any]] | None = None,
+        skip_ranges: list[dict[str, float]] | None = None,
+    ) -> bool:
+        if skip_ranges is None:
+            skip_ranges = self._merged_skip_ranges()
+        if effective_entries is None:
+            effective_entries = self._effective_clip_entries()
+        for entry in effective_entries:
             if (entry["track_type"] != "Battle" or not entry["is_visible"]
                     or entry["clip_uid"] in self.activated_during_play):
                 continue
@@ -1738,12 +1818,47 @@ class TimelineEditorWidget(QWidget):
             return True
         return False
 
-    def _check_and_trigger_clips_at_current_time(self):
-        if not self._trigger_crossed_battle():
-            self._update_playback_media()
+    def _check_and_trigger_clips_at_current_time(
+        self,
+        effective_entries: list[dict[str, Any]] | None = None,
+        skip_ranges: list[dict[str, float]] | None = None,
+    ):
+        if effective_entries is None:
+            effective_entries = self._effective_clip_entries()
+        if not self._trigger_crossed_battle(
+            effective_entries=effective_entries,
+            skip_ranges=skip_ranges,
+        ):
+            self._update_playback_media(effective_entries=effective_entries)
 
-    def _update_playback_media(self):
-        for clip_entry in self._effective_clip_entries():
+    def _update_playback_media(
+        self,
+        effective_entries: list[dict[str, Any]] | None = None,
+        *,
+        skip_jumped: bool = False,
+    ):
+        if effective_entries is None:
+            effective_entries = self._effective_clip_entries()
+
+        if self._active_audio_clip_uid is not None:
+            active_uid = self._active_audio_clip_uid
+            active_entry = next(
+                (entry for entry in effective_entries if entry["clip_uid"] == active_uid),
+                None,
+            )
+            still_active = (
+                active_entry is not None
+                and active_entry["track_type"] == "Audio"
+                and active_entry["is_visible"]
+                and active_entry["start_time"] - 1e-5 <= self.current_time_seconds < active_entry["end_time"] - 1e-5
+            )
+            if not still_active:
+                self._stop_timeline_audio()
+            elif skip_jumped:
+                self._stop_timeline_audio()
+                self.activated_during_play.discard(active_uid)
+
+        for clip_entry in effective_entries:
             track = clip_entry["track_type"]
             if track not in ("Image", "Audio") or not clip_entry["is_visible"]:
                 continue
@@ -1759,11 +1874,11 @@ class TimelineEditorWidget(QWidget):
                 self.imageClipSelected.emit(clip_path)
             elif track == "Audio" and clip_path and pygame.mixer.get_init():
                 try:
-                    if pygame.mixer.music.get_busy():
-                        pygame.mixer.music.stop()
-                        pygame.time.wait(10)
                     start_offset_in_song = max(0.0, self.current_time_seconds - clip_start)
                     if clip_duration > 0 and start_offset_in_song < clip_duration - 0.05:
+                        if self._active_audio_clip_uid or self._audio_paused_by_timeline or pygame.mixer.music.get_busy():
+                            pygame.mixer.music.stop()
+                        self._audio_paused_by_timeline = False
                         with audio_mixer_lock():
                             pygame.mixer.music.load(clip_path)
                         pygame.mixer.music.set_volume(clip_entry["audio_volume"])
@@ -1784,15 +1899,26 @@ class TimelineEditorWidget(QWidget):
         self.last_playback_update_time = current_monotonic_time
 
         previous_time = self.current_time_seconds
-        self.current_time_seconds = self._apply_skip_ranges_to_time(previous_time + delta_time)
+        skip_ranges = self._merged_skip_ranges()
+        effective_entries = self._effective_clip_entries()
+        advanced_time = previous_time + delta_time
+        self.current_time_seconds = self._apply_skip_ranges_to_time(
+            advanced_time,
+            merged_ranges=skip_ranges,
+        )
+        skip_jumped = abs(self.current_time_seconds - advanced_time) > 1e-5
         if (self._completed_battle_time is not None
                 and abs(self.current_time_seconds - self._completed_battle_time) > 1e-5):
             self._completed_battle_time = None
             self._completed_battle_uids.clear()
-        if self._trigger_crossed_battle(previous_time):
+        if self._trigger_crossed_battle(
+            previous_time,
+            effective_entries=effective_entries,
+            skip_ranges=skip_ranges,
+        ):
             return
 
-        timeline_total_duration = self.get_timeline_end_time()
+        timeline_total_duration = self.get_timeline_end_time(effective_entries=effective_entries)
         if self.current_time_seconds >= timeline_total_duration - 1e-5:
             self._is_continuous_play_mode = False
             self.stop_playback(reset_time=True)
@@ -1801,7 +1927,7 @@ class TimelineEditorWidget(QWidget):
         self._ensure_time_visible(self.current_time_seconds)
         self.set_playhead_position(self.current_time_seconds)
         self.timeHovered.emit(self.format_time_precise(self.current_time_seconds))
-        self._update_playback_media()
+        self._update_playback_media(effective_entries=effective_entries, skip_jumped=skip_jumped)
 
     def clear_timeline(self):
         if self.is_playing or self.is_paused: self.stop_playback(reset_time=False)
@@ -1913,10 +2039,13 @@ class TimelineEditorWidget(QWidget):
                     self.clip_selection_changed.emit(self.selected_clip_widget)
                 self.timelineModified.emit()
 
-    def get_timeline_end_time(self) -> float:
-        max_end_time = 0.01 
-        if not self.timeline_clips: return max_end_time
-        for clip_entry in self._effective_clip_entries():
+    def get_timeline_end_time(self, effective_entries: list[dict[str, Any]] | None = None) -> float:
+        max_end_time = 0.01
+        if not self.timeline_clips:
+            return max_end_time
+        if effective_entries is None:
+            effective_entries = self._effective_clip_entries()
+        for clip_entry in effective_entries:
             if not clip_entry["is_visible"]:
                 continue
             max_end_time = max(max_end_time, clip_entry["end_time"])

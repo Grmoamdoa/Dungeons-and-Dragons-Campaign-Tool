@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (
     QFrame, QListWidget, QListWidgetItem, QFileDialog, QTabWidget,
     QApplication, QMessageBox, QStyledItemDelegate, QStyle, QStyleOptionViewItem
 )
-from PyQt6.QtGui import QActionGroup, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QTextLayout, QTextOption
+from PyQt6.QtGui import QActionGroup, QColor, QIcon, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QTextLayout, QTextOption
 from PyQt6.QtCore import QRectF, QSize, Qt, QMimeData, QByteArray, QPoint, QPointF, QTimer, pyqtSignal, pyqtSlot
 
 from .theme import EnamelButton, FramedBrassPanel, StyledMenu, build_themed_message_box
@@ -661,14 +661,20 @@ class AssetBinWidget(FramedBrassPanel):
         if determined_type == "audio":
             item_icon = self.audio_icon
         else:
-            pixmap = QPixmap(file_path)
-            if pixmap.isNull():
+            reader = QImageReader(file_path)
+            reader.setAutoTransform(True)
+            bounds = THUMBNAIL_PIXMAP_SIZE
+            source = reader.size()
+            if source.isValid() and (source.width() > bounds.width() or source.height() > bounds.height()):
+                reader.setScaledSize(source.scaled(bounds, Qt.AspectRatioMode.KeepAspectRatio))
+            image = reader.read()
+            if image.isNull():
                 print(f"AssetBin: Warning - Could not create a thumbnail for {determined_type} '{file_name}'. Skipping.")
                 return None
-            item_icon = QIcon(pixmap.scaled(
-                THUMBNAIL_PIXMAP_SIZE, Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            ))
+            if image.width() > bounds.width() or image.height() > bounds.height():
+                image = image.scaled(bounds, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation)
+            item_icon = QIcon(QPixmap.fromImage(image))
 
         list_item = _AssetItem(item_icon, file_name, file_path, target_list_widget.sequence)
         target_list_widget.sequence += 1

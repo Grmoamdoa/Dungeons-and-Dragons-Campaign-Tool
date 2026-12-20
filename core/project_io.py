@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import copy
 import json
+import ntpath
 import os
+import posixpath
+import stat
 import shutil
 import tempfile
 import zipfile
@@ -10,10 +13,41 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
+MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+MAX_EXTRACTED_ASSET_BYTES = 512 * 1024 * 1024
+MAX_TOTAL_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024
 PACKAGE_MANIFEST_NAME = "manifest.json"
 PACKAGE_FORMAT = "dcp_package_v1"
 ASSET_URI_PREFIX = "asset://"
 LATEST_PROJECT_VERSION = "1.5"
+_WINDOWS_INVALID_FILENAME_CHARS = frozenset('<>:"/\\|?*')
+_WINDOWS_RESERVED_DEVICE_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+_MAX_DISPLAY_STEM_LENGTH = 120
+
+
+class PackageSizeLimitError(ValueError):
+    """Raised when a campaign package exceeds default save/load size limits."""
+
+
+PRECOMPRESSED_ASSET_EXTENSIONS = frozenset({
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".mp3",
+    ".ogg",
+    ".flac",
+    ".m4a",
+    ".aac",
+    ".opus",
+    ".mp4",
+    ".webm",
+})
 
 
 @dataclass
@@ -47,58 +81,82 @@ def _cleanup_extracted_dir(extracted_dir: str) -> None:
             pass
 
 
-def _resolve_package_asset_path(extracted_dir: str, rel_filename: Any) -> str:
-    if not isinstance(rel_filename, str) or not rel_filename:
-        raise ValueError("Invalid project package: asset_index entry is missing a valid filename.")
-
-    extracted_root = os.path.normpath(extracted_dir)
-    candidate_path = os.path.normpath(os.path.join(extracted_root, rel_filename))
-    if os.path.commonpath([extracted_root, candidate_path]) != extracted_root:
-        raise ValueError(f"Invalid project package: asset path escapes package root ({rel_filename}).")
-    if not os.path.exists(candidate_path):
-        raise ValueError(f"Invalid project package: referenced asset is missing ({rel_filename}).")
-    return candidate_path
-
-
-def _preferred_asset_display_name(asset_info: dict[str, Any], rel_filename: str, source_path: str) -> str:
-    original_name = asset_info.get("original_name")
-    if isinstance(original_name, str):
-        cleaned_original_name = os.path.basename(original_name.strip())
-        if cleaned_original_name:
-            return cleaned_original_name
-
-    original_path = asset_info.get("original_path")
-    if isinstance(original_path, str):
-        basename_from_original_path = os.path.basename(original_path.strip())
-        if basename_from_original_path:
-            return basename_from_original_path
-
-    rel_basename = os.path.basename(rel_filename.strip())
-    if rel_basename:
-        return rel_basename
-
-    source_basename = os.path.basename(source_path)
-    if source_basename:
-        return source_basename
-    return "asset"
+def _package_member(archive: zipfile.ZipFile, filename: Any) -> zipfile.ZipInfo:
+    if not isinstance(filename, str) or not filename.strip() or "\x00" in filename:
+        raise ValueError("Invalid project package: missing or invalid filename.")
+    path = filename.replace("\\", "/")
+    normalized = posixpath.normpath(path)
+    if (normalized == "." or path.startswith("/") or path.endswith("/")
+            or ".." in path.split("/") or ntpath.splitdrive(normalized)[0]):
+        raise ValueError(f"Invalid project package: unsafe path ({filename}).")
+    try:
+        member = archive.getinfo(normalized)
+    except KeyError as exc:
+        raise ValueError(f"Invalid project package: missing {normalized}.") from exc
+    mode = member.external_attr >> 16
+    if (member.is_dir() or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)
+            or member.external_attr & 0x10 or member.orig_filename != member.filename):
+        raise ValueError(f"Invalid project package: unsafe member ({filename}).")
+    return member
 
 
-def _materialize_display_asset_path(
+def _sanitize_portable_component(value: str) -> str:
+    return "".join(
+        "_" if (ch in _WINDOWS_INVALID_FILENAME_CHARS or ord(ch) < 32) else ch
+        for ch in value
+    )
+
+
+def _portable_stem_and_ext(raw_name: Any, fallback_extension: str) -> tuple[str, str] | None:
+    if not isinstance(raw_name, str):
+        return None
+    name = ntpath.basename(raw_name.strip())
+    if not name or name in (".", "..") or "\x00" in name:
+        return None
+
+    cleaned = _sanitize_portable_component(name).rstrip(" .")
+    if not cleaned:
+        return None
+
+    stem, extension = os.path.splitext(cleaned)
+    extension = _sanitize_portable_component(extension).rstrip(" .")
+    if extension == ".":
+        extension = ""
+    if not extension:
+        extension = fallback_extension
+
+    stem = stem.strip(" .")
+    if not stem or stem in (".", ".."):
+        return None
+
+    if len(stem) > _MAX_DISPLAY_STEM_LENGTH:
+        stem = stem[:_MAX_DISPLAY_STEM_LENGTH].rstrip(" .")
+        if not stem or stem in (".", ".."):
+            return None
+
+    if stem.split(".", 1)[0].upper() in _WINDOWS_RESERVED_DEVICE_NAMES:
+        stem = f"_{stem}"
+
+    return stem, extension
+
+
+def _display_asset_path(
     display_dir: str,
     source_path: str,
-    preferred_name: str,
+    info: dict[str, Any],
     used_display_names: set[str],
 ) -> str:
-    clean_preferred_name = os.path.basename(preferred_name.strip())
-    if not clean_preferred_name:
-        clean_preferred_name = os.path.basename(source_path) or "asset"
+    _, raw_source_ext = os.path.splitext(ntpath.basename(source_path))
+    fallback_extension = _sanitize_portable_component(raw_source_ext).rstrip(" .")
+    if fallback_extension == ".":
+        fallback_extension = ""
 
-    stem, extension = os.path.splitext(clean_preferred_name)
-    if not stem:
-        stem = "asset"
-    if not extension:
-        _, source_extension = os.path.splitext(source_path)
-        extension = source_extension
+    stem, extension = "asset", fallback_extension
+    for value in (info.get("original_name"), info.get("original_path"), source_path):
+        parsed = _portable_stem_and_ext(value, fallback_extension)
+        if parsed is not None:
+            stem, extension = parsed
+            break
 
     candidate_name = f"{stem}{extension}"
     suffix = 2
@@ -107,17 +165,84 @@ def _materialize_display_asset_path(
         suffix += 1
     used_display_names.add(candidate_name.lower())
 
-    target_path = os.path.join(display_dir, candidate_name)
-    source_abs = os.path.abspath(source_path)
-    target_abs = os.path.abspath(target_path)
-    if source_abs == target_abs:
-        return source_path
+    return os.path.join(display_dir, candidate_name)
 
+
+def _open_extraction_target(
+    display_dir: str,
+    asset_id: str,
+    member_filename: str,
+    info: dict[str, Any],
+    used_display_names: set[str],
+) -> tuple[str, Any]:
+    preferred_path = _display_asset_path(display_dir, member_filename, info, used_display_names)
     try:
-        shutil.copy2(source_path, target_path)
+        return preferred_path, open(preferred_path, "xb")
     except OSError:
-        return source_path
-    return target_path
+        fallback_name = ntpath.basename(member_filename) or asset_id
+        fallback_path = _display_asset_path(
+            display_dir,
+            member_filename,
+            {"original_name": fallback_name},
+            used_display_names,
+        )
+        if fallback_path == preferred_path:
+            raise
+        return fallback_path, open(fallback_path, "xb")
+
+
+def _extract_package(
+    archive: zipfile.ZipFile,
+    extracted_dir: str,
+    *,
+    enforce_size_limits: bool = True,
+) -> dict[str, Any]:
+    manifest = _package_member(archive, PACKAGE_MANIFEST_NAME)
+    with archive.open(manifest) as stream:
+        if enforce_size_limits:
+            raw = stream.read(MAX_MANIFEST_BYTES + 1)
+            if len(raw) > MAX_MANIFEST_BYTES:
+                raise PackageSizeLimitError("Invalid project package: manifest exceeds size limit.")
+        else:
+            raw = stream.read()
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict) or data.get("package_format") != PACKAGE_FORMAT:
+        raise ValueError("Invalid project package: unsupported package format.")
+    index = data.get("asset_index")
+    if not isinstance(index, dict):
+        raise ValueError("Invalid project package: asset_index must be a JSON object.")
+
+    members = {}
+    for asset_id, info in index.items():
+        if not isinstance(asset_id, str) or not asset_id.strip() or not isinstance(info, dict):
+            raise ValueError("Invalid project package: invalid asset_index entry.")
+        members[asset_id] = _package_member(archive, info.get("filename"))
+
+    display_dir = os.path.join(extracted_dir, "assets_display")
+    os.mkdir(display_dir)
+    names: set[str] = set()
+    paths = {}
+    remaining = MAX_TOTAL_EXTRACTED_BYTES
+    for asset_id, member in members.items():
+        path, target = _open_extraction_target(display_dir, asset_id, member.filename, index[asset_id], names)
+        with archive.open(member, "r") as source, target:
+            if enforce_size_limits:
+                allowance = min(remaining, MAX_EXTRACTED_ASSET_BYTES)
+                while chunk := source.read(min(1024 * 1024, allowance + 1)):
+                    if len(chunk) > allowance:
+                        raise PackageSizeLimitError("Invalid project package: asset extraction exceeds size limit.")
+                    target.write(chunk)
+                    allowance -= len(chunk)
+                    remaining -= len(chunk)
+            else:
+                while chunk := source.read(1024 * 1024):
+                    target.write(chunk)
+        paths[asset_id] = path
+
+    project = _replace_asset_uris_with_paths(data, paths)
+    project.pop("asset_index")
+    project.pop("package_format")
+    return project
 
 
 def _iter_stage_asset_fields(encounter: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str]]:
@@ -354,7 +479,12 @@ def _replace_asset_uris_with_paths(project_data: dict[str, Any], asset_id_to_pat
     return data
 
 
-def save_project_package(file_path: str, project_data: dict[str, Any]) -> None:
+def save_project_package(
+    file_path: str,
+    project_data: dict[str, Any],
+    *,
+    enforce_size_limits: bool = True,
+) -> None:
     referenced_paths = _iter_referenced_asset_paths(project_data)
 
     path_to_asset_id: dict[str, str] = {}
@@ -384,6 +514,25 @@ def save_project_package(file_path: str, project_data: dict[str, Any]) -> None:
     manifest_data = _replace_paths_with_asset_uris(project_data, path_to_asset_id)
     manifest_data["package_format"] = PACKAGE_FORMAT
     manifest_data["asset_index"] = asset_index
+    manifest_bytes = json.dumps(manifest_data, indent=2).encode("utf-8")
+
+    if enforce_size_limits:
+        if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+            raise PackageSizeLimitError(
+                "Project package manifest exceeds the maximum size limit."
+            )
+        total_asset_bytes = 0
+        for source_path in path_to_asset_id:
+            asset_size = os.path.getsize(source_path)
+            if asset_size > MAX_EXTRACTED_ASSET_BYTES:
+                raise PackageSizeLimitError(
+                    f"Asset '{os.path.basename(source_path)}' exceeds the single-asset package size limit."
+                )
+            total_asset_bytes += asset_size
+            if total_asset_bytes > MAX_TOTAL_EXTRACTED_BYTES:
+                raise PackageSizeLimitError(
+                    "Project package assets exceed the total package size limit."
+                )
 
     # Build beside the destination so a failed archive write cannot damage an
     # existing campaign and replacement stays on the same filesystem.
@@ -392,17 +541,39 @@ def save_project_package(file_path: str, project_data: dict[str, Any]) -> None:
         temporary_path = temporary.name
     try:
         with zipfile.ZipFile(temporary_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr(PACKAGE_MANIFEST_NAME, json.dumps(manifest_data, indent=2))
+            archive.writestr(PACKAGE_MANIFEST_NAME, manifest_bytes)
+            written_asset_bytes = 0
             for source_path, asset_id in path_to_asset_id.items():
                 target_info = asset_index[asset_id]
-                archive.write(source_path, target_info["filename"])
+                _, asset_ext = os.path.splitext(target_info["filename"])
+                compress_type = (
+                    zipfile.ZIP_STORED
+                    if asset_ext.lower() in PRECOMPRESSED_ASSET_EXTENSIONS
+                    else zipfile.ZIP_DEFLATED
+                )
+                archive.write(source_path, target_info["filename"], compress_type=compress_type)
+                if enforce_size_limits:
+                    written_size = archive.getinfo(target_info["filename"]).file_size
+                    if written_size > MAX_EXTRACTED_ASSET_BYTES:
+                        raise PackageSizeLimitError(
+                            f"Asset '{os.path.basename(source_path)}' exceeds the single-asset package size limit."
+                        )
+                    written_asset_bytes += written_size
+                    if written_asset_bytes > MAX_TOTAL_EXTRACTED_BYTES:
+                        raise PackageSizeLimitError(
+                            "Project package assets exceed the total package size limit."
+                        )
         os.replace(temporary_path, file_path)
     finally:
         if os.path.exists(temporary_path):
             os.unlink(temporary_path)
 
 
-def load_project_file(file_path: str) -> LoadedProject:
+def load_project_file(
+    file_path: str,
+    *,
+    enforce_size_limits: bool = True,
+) -> LoadedProject:
     if not zipfile.is_zipfile(file_path):
         with open(file_path, "r", encoding="utf-8") as handle:
             legacy_data = json.load(handle)
@@ -412,52 +583,11 @@ def load_project_file(file_path: str) -> LoadedProject:
     load_succeeded = False
     try:
         with zipfile.ZipFile(file_path, "r") as archive:
-            archive.extractall(extracted_dir)
-
-        manifest_path = os.path.join(extracted_dir, PACKAGE_MANIFEST_NAME)
-        if not os.path.isfile(manifest_path):
-            raise ValueError("Invalid project package: missing manifest.json.")
-
-        with open(manifest_path, "r", encoding="utf-8") as handle:
-            manifest_data = json.load(handle)
-        if not isinstance(manifest_data, dict):
-            raise ValueError("Invalid project package: manifest.json must contain a JSON object.")
-
-        package_format = manifest_data.get("package_format")
-        if package_format != PACKAGE_FORMAT:
-            raise ValueError(
-                f"Invalid project package: unsupported package format '{package_format}'."
+            project_data = _extract_package(
+                archive,
+                extracted_dir,
+                enforce_size_limits=enforce_size_limits,
             )
-
-        asset_index = manifest_data.get("asset_index", {})
-        if not isinstance(asset_index, dict):
-            raise ValueError("Invalid project package: asset_index must be a JSON object.")
-
-        asset_id_to_path: dict[str, str] = {}
-        display_asset_dir = os.path.join(extracted_dir, "assets_display")
-        os.makedirs(display_asset_dir, exist_ok=True)
-        used_display_names: set[str] = set()
-        for asset_id, info in asset_index.items():
-            if not isinstance(asset_id, str) or not asset_id:
-                raise ValueError("Invalid project package: asset_index contains an invalid asset ID.")
-            if not isinstance(info, dict):
-                raise ValueError(
-                    f"Invalid project package: asset_index entry '{asset_id}' must be a JSON object."
-                )
-            rel_filename = info.get("filename")
-            source_path = _resolve_package_asset_path(extracted_dir, rel_filename)
-            preferred_name = _preferred_asset_display_name(info, rel_filename, source_path)
-            asset_id_to_path[asset_id] = _materialize_display_asset_path(
-                display_asset_dir,
-                source_path,
-                preferred_name,
-                used_display_names,
-            )
-
-        project_data = _replace_asset_uris_with_paths(manifest_data, asset_id_to_path)
-        project_data.pop("asset_index", None)
-        project_data.pop("package_format", None)
-
         load_succeeded = True
         return LoadedProject(project_data=project_data, extracted_dir=extracted_dir)
     except json.JSONDecodeError as exc:

@@ -1,4 +1,6 @@
-PyQt6>=6.9,<7
+# Qt 6.9.1+ avoids macOS Cocoa accessibility crash (QTBUG-134784) in QMacAccessibilityElement.
+PyQt6>=6.9.1,<7
+PyQt6-Qt6>=6.9.1,<7
 certifi>=2024.0.0
 # Use upstream pygame where wheels are broadly available.
 pygame>=2.6,<3; python_version < "3.14"

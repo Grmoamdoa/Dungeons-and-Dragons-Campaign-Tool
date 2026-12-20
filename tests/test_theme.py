@@ -461,6 +461,44 @@ class ThemeQtTests(unittest.TestCase):
         overlays = header.viewport().findChildren(StockControlGlyphs)
         self.assertEqual(len(overlays), 1)
 
+    def test_owned_table_construction_does_not_prepare_header_during_child_added(self):
+        from PyQt6 import sip
+        from PyQt6.QtCore import QChildEvent, QObject
+
+        apply_v13_theme(self.root, "dark")
+        set_reduced_decoration(True, self.root)
+        helper = self.root._v13_popup_theme
+
+        dialog = QDialog(self.root)
+        self.addCleanup(lambda: (not sip.isdeleted(dialog)) and dialog.close())
+        table = QTableWidget(4, 4, dialog)
+        header = table.horizontalHeader()
+
+        # Synthetic ChildAdded for non-widget children (like QItemSelectionModel) or
+        # unpolished headers must never call prepare() or schedule viewport reattachment.
+        dummy_child = QObject()
+        with patch.object(helper, "prepare") as mock_prepare, patch.object(
+            helper, "_schedule_header_prepare"
+        ) as mock_schedule:
+            helper.eventFilter(header, QChildEvent(QEvent.Type.ChildAdded, dummy_child))
+            mock_prepare.assert_not_called()
+            mock_schedule.assert_not_called()
+
+        apply_v13_theme(dialog, "dark")
+        dialog.show()
+        QApplication.processEvents()
+        self.assertEqual(len(header.viewport().findChildren(StockControlGlyphs)), 1)
+
+        # Repeated show or viewport replacement must not redundantly call setStyle(),
+        # while viewport replacement still recreates the StockControlGlyphs overlay.
+        with patch.object(header, "setStyle", wraps=header.setStyle) as spy_style:
+            dialog.hide()
+            dialog.show()
+            header.setViewport(QWidget())
+            QApplication.processEvents()
+            spy_style.assert_not_called()
+        self.assertEqual(len(header.viewport().findChildren(StockControlGlyphs)), 1)
+
     def test_enamel_composited_label_and_icon_contrast(self):
         states = {
             "normal": (False, False, False), "hover": (True, False, False),
