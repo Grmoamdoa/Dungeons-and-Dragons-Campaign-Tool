@@ -150,6 +150,8 @@ Packaged builds automatically check GitHub Releases for newer versions on startu
 
 Only needed for development or if you prefer not to use the packaged installers.
 
+Working on the interface? Start with the [UI design and implementation guide](CONTRIBUTING.md) for screen references, reusable controls, a runnable example and visual checks.
+
 ### Prerequisites
 
 - **Python `3.13.x`** (recommended, installs `pygame`) or **Python `3.14.x`** (installs `pygame-ce` automatically via `requirements.txt`).
